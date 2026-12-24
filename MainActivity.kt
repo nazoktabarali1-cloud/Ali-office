@@ -22,7 +22,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.office.suite.ui.ExcelScreen
 import com.office.suite.ui.HomeScreen
+import com.office.suite.ui.PdfScreen
+import com.office.suite.ui.SlidesScreen
+import com.office.suite.ui.ToolsScreen
+import com.office.suite.ui.WordScreen
 
 enum class OfficeTab(
     val labelFa: String,
@@ -181,7 +186,10 @@ fun AliOfficeApp() {
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) tab.accent.copy(alpha = if (isDark) 0.24f else 0.12f) else Color.Transparent)
+                                    .background(
+                                        if (selected) tab.accent.copy(alpha = if (isDark) 0.24f else 0.12f)
+                                        else Color.Transparent
+                                    )
                                     .clickable { activeTab = tab }
                                     .padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -217,24 +225,14 @@ fun AliOfficeApp() {
                             isRtl = isRtl,
                             onOpenTab = { activeTab = it }
                         )
-                        OfficeTab.WORD -> ModulePlaceholder(OfficeTab.WORD, palette, isRtl)
-                        OfficeTab.EXCEL -> ModulePlaceholder(OfficeTab.EXCEL, palette, isRtl)
-                        OfficeTab.SLIDES -> ModulePlaceholder(OfficeTab.SLIDES, palette, isRtl)
-                        OfficeTab.PDF -> ModulePlaceholder(OfficeTab.PDF, palette, isRtl)
-                        OfficeTab.TOOLS -> ModulePlaceholder(OfficeTab.TOOLS, palette, isRtl)
+                        OfficeTab.WORD -> WordScreen(palette = palette, isRtl = isRtl)
+                        OfficeTab.EXCEL -> ExcelScreen(palette = palette, isRtl = isRtl)
+                        OfficeTab.SLIDES -> SlidesScreen(palette = palette, isRtl = isRtl)
+                        OfficeTab.PDF -> PdfScreen(palette = palette, isRtl = isRtl)
+                        OfficeTab.TOOLS -> ToolsScreen(palette = palette, isRtl = isRtl)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ModulePlaceholder(tab: OfficeTab, palette: AppPalette, isRtl: Boolean) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(
-            text = if (isRtl) "ماژول ${tab.labelFa} آماده جایگزینی است" else "${tab.labelEn} module ready",
-            color = palette.textMuted
-        )
     }
 }
