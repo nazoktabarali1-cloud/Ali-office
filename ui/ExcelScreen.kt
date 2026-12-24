@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.office.suite.AppPalette
 import kotlinx.coroutines.launch
+import java.util.ArrayList
 import java.util.Locale
 
 private val ExcelAccent = Color(0xFF107C41)
@@ -64,9 +65,9 @@ fun ExcelScreen(
     var stateTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
-    // Undo / Redo stacks (MutableList با نوع صریح برای جلوگیری از تداخل کامپایلری)
-    val undoStack: MutableList> = remember { mutableListOf() }
-    val redoStack: MutableList> = remember { mutableListOf() }
+    // Undo / Redo stacks (صریح با java.util.ArrayList برای جلوگیری از تداخل کامپایلری)
+    val undoStack = remember { ArrayList>() }
+    val redoStack = remember { ArrayList>() }
 
     // Phase 4: Security
     var securityConfig by remember { mutableStateOf(ExcelSecurityConfig()) }
@@ -280,18 +281,18 @@ fun ExcelScreen(
             when (activeTab) {
                 "Home" -> {
                     ExcelChip("Undo", false, palette) {
-                        if (undoStack.isNotEmpty()) {
+                        if (undoStack.size > 0) {
                             redoStack.add(currentSheet.cells.toMap())
-                            val prev = undoStack.removeAt(undoStack.lastIndex)
+                            val prev = undoStack.removeAt(undoStack.size - 1)
                             currentSheet.cells.clear()
                             currentSheet.cells.putAll(prev)
                             stateTick++
                         }
                     }
                     ExcelChip("Redo", false, palette) {
-                        if (redoStack.isNotEmpty()) {
+                        if (redoStack.size > 0) {
                             undoStack.add(currentSheet.cells.toMap())
-                            val next = redoStack.removeAt(redoStack.lastIndex)
+                            val next = redoStack.removeAt(redoStack.size - 1)
                             currentSheet.cells.clear()
                             currentSheet.cells.putAll(next)
                             stateTick++
