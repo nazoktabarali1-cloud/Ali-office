@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.office.suite.AppPalette
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private val SlidesAccent = Color(0xFFC43E1C)
 
@@ -67,8 +68,9 @@ fun SlidesScreen(
     var presTitle by remember { mutableStateOf(initialPres.title) }
     var aspect by remember { mutableStateOf(initialPres.aspect) }
     val slides = remember { mutableStateListOf<ProSlide>().apply { addAll(initialPres.slides) } }
-    var activeIndex by remember { mutableStateOf(0) }
+    var activeIndex by remember { mutableIntStateOf(0) }
     var activeRibbonTab by remember { mutableStateOf("Home") }
+    var busy by remember { mutableStateOf(false) }
 
     // Phase 2: Floating objects per slide
     val slideObjectsMap = remember { mutableStateMapOf<Long, MutableList<SlideObject>>() }
@@ -118,7 +120,7 @@ fun SlidesScreen(
         slides[safeIndex] = transform(slides[safeIndex])
     }
 
-    // Phase 5: Import PPTX / ODP
+    // Import PPTX / PPT (Apache POI) or ODP (Phase 5)
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -126,14 +128,24 @@ fun SlidesScreen(
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported.pptx"
+            val lower = fileName.lowercase(Locale.US)
+            busy = true
             scope.launch {
-                SlidesPhase5Engine.importPresentation(context, uri, fileName)
+                val result = if (lower.endsWith(".pptx") || lower.endsWith(".ppt")) {
+                    SlidesPoiEngine.importPresentation(context, uri, fileName)
+                } else {
+                    SlidesPhase5Engine.importPresentation(context, uri, fileName)
+                }
+
+                result
                     .onSuccess { imported ->
                         presTitle = imported.title
                         aspect = imported.aspect
                         slides.clear()
                         slides.addAll(imported.slides)
+                        slideObjectsMap.clear()
+                        selectedObjectId = null
                         activeIndex = 0
                         Toast.makeText(
                             context,
@@ -145,6 +157,7 @@ fun SlidesScreen(
                     .onFailure {
                         Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
                     }
+                busy = false
             }
         }
     }
@@ -179,7 +192,12 @@ fun SlidesScreen(
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = "Open PPTX/ODP", tint = palette.text, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Default.FolderOpen,
+                        contentDescription = "Open PPTX/PPT/ODP",
+                        tint = palette.text,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 IconButton(
                     onClick = {
@@ -188,19 +206,37 @@ fun SlidesScreen(
                             currentPresentation,
                             if (isRtl) "نسخه دستی (${slides.size} اسلاید)" else "Snapshot (${slides.size} slides)"
                         )
-                        Toast.makeText(context, if (isRtl) "نسخه ذخیره شد" else "Version saved", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            if (isRtl) "نسخه ذخیره شد" else "Version saved",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     },
                     modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = "Save Snapshot", tint = palette.text, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Default.Save,
+                        contentDescription = "Save Snapshot",
+                        tint = palette.text,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 IconButton(
                     onClick = { showSlideshow = true },
                     modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Slideshow", tint = SlidesAccent, modifier = Modifier.size(22.dp))
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Slideshow",
+                        tint = SlidesAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
+        }
+
+        if (busy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = SlidesAccent)
         }
 
         // Ribbon Tabs
@@ -331,13 +367,40 @@ fun SlidesScreen(
                     SlideChip(if (isRtl) "تاریخچه نسخه‌ها" else "Versions", false, palette) {
                         showVersionsDialog = true
                     }
-                    SlideChip(if (isRtl) "امنیت / قفل" else "Security", securityConfig.readOnlyLock || securityConfig.hasPassword, palette) {
+                    SlideChip(
+                        if (isRtl) "امنیت / قفل" else "Security",
+                        securityConfig.readOnlyLock || securityConfig.hasPassword,
+                        palette
+                    ) {
                         showSecurityDialog = true
                     }
                 }
                 "Export" -> {
-                    SlideChip(if (isRtl) "بازکردن PPTX/ODP" else "Open PPTX/ODP", false, palette) {
+                    SlideChip(if (isRtl) "بازکردن PPTX/PPT/ODP" else "Open PPTX/PPT/ODP", false, palette) {
                         importLauncher.launch(arrayOf("*/*"))
+                    }
+                    SlideChip(if (isRtl) "ذخیره PPTX (POI)" else "Save PPTX", true, palette) {
+                        busy = true
+                        scope.launch {
+                            SlidesPoiEngine.exportToPptx(context, currentPresentation, isRtl)
+                                .onSuccess { file ->
+                                    Toast.makeText(
+                                        context,
+                                        if (isRtl) "ذخیره شد: ${file.name}" else "Saved: ${file.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    SlidesPhase5Engine.shareFile(
+                                        context,
+                                        file,
+                                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                        file.name
+                                    )
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
+                                }
+                            busy = false
+                        }
                     }
                     SlideChip("PDF", false, palette) {
                         SlidesPhase1Engine.exportPresentationToPdf(context, currentPresentation, isRtl)
@@ -351,7 +414,7 @@ fun SlidesScreen(
                     SlideChip(if (isRtl) "چاپ جزوه" else "Print", false, palette) {
                         SlidesPhase3Printer.printHandout(context, currentPresentation, 2)
                     }
-                    SlideChip(if (isRtl) "MP4 / همگام‌سازی" else "MP4 / Sync", true, palette) {
+                    SlideChip(if (isRtl) "MP4 / همگام‌سازی" else "MP4 / Sync", false, palette) {
                         showPhase5Dialog = true
                     }
                 }
@@ -560,6 +623,8 @@ fun SlidesScreen(
             onApplyTemplate = { tpl ->
                 slides.clear()
                 slides.addAll(tpl.slides.map { it.copy(id = System.nanoTime()) })
+                slideObjectsMap.clear()
+                selectedObjectId = null
                 activeIndex = 0
             },
             onDismiss = { showTemplatesDialog = false }
@@ -587,12 +652,25 @@ fun SlidesScreen(
         AlertDialog(
             onDismissRequest = { showVersionsDialog = false },
             containerColor = palette.card,
-            title = { Text(if (isRtl) "تاریخچه نسخه‌ها" else "Version History", color = palette.text, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (isRtl) "تاریخچه نسخه‌ها" else "Version History",
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 if (versions.isEmpty()) {
-                    Text(if (isRtl) "هنوز نسخه‌ای ذخیره نشده است." else "No snapshots saved yet.", color = palette.textMuted, fontSize = 12.sp)
+                    Text(
+                        if (isRtl) "هنوز نسخه‌ای ذخیره نشده است." else "No snapshots saved yet.",
+                        color = palette.textMuted,
+                        fontSize = 12.sp
+                    )
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 240.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         items(versions) { v ->
                             Surface(
                                 onClick = {
@@ -601,13 +679,17 @@ fun SlidesScreen(
                                         aspect = restored.aspect
                                         slides.clear()
                                         slides.addAll(restored.slides)
+                                        slideObjectsMap.clear()
+                                        selectedObjectId = null
                                         activeIndex = 0
                                     }
                                     showVersionsDialog = false
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = palette.surface,
-                                modifier = Modifier.fillMaxWidth().border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(v.label, color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
@@ -619,7 +701,9 @@ fun SlidesScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showVersionsDialog = false }) { Text(if (isRtl) "بستن" else "Close", color = palette.textMuted) }
+                TextButton(onClick = { showVersionsDialog = false }) {
+                    Text(if (isRtl) "بستن" else "Close", color = palette.textMuted)
+                }
             }
         )
     }
@@ -632,13 +716,26 @@ fun SlidesScreen(
             title = { Text(if (isRtl) "سربرگ و پابرگ اسلاید" else "Header & Footer", color = palette.text) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = hdr, onValueChange = { hdr = it }, label = { Text(if (isRtl) "سربرگ" else "Header") }, singleLine = true)
-                    OutlinedTextField(value = ftr, onValueChange = { ftr = it }, label = { Text(if (isRtl) "پابرگ" else "Footer") }, singleLine = true)
+                    OutlinedTextField(
+                        value = hdr,
+                        onValueChange = { hdr = it },
+                        label = { Text(if (isRtl) "سربرگ" else "Header") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = ftr,
+                        onValueChange = { ftr = it },
+                        label = { Text(if (isRtl) "پابرگ" else "Footer") },
+                        singleLine = true
+                    )
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { updateCurrentSlide { it.copy(headerText = hdr, footerText = ftr) }; showHeaderFooterDialog = false },
+                    onClick = {
+                        updateCurrentSlide { it.copy(headerText = hdr, footerText = ftr) }
+                        showHeaderFooterDialog = false
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = SlidesAccent)
                 ) { Text(if (isRtl) "اعمال" else "Apply") }
             }
