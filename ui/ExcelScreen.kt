@@ -1,31 +1,41 @@
 package com.office.suite.ui
 
-import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.office.suite.AppPalette
-import java.io.File
+import kotlinx.coroutines.launch
 
 private val ExcelAccent = Color(0xFF107C41)
 
@@ -35,457 +45,578 @@ fun ExcelScreen(
     isRtl: Boolean
 ) {
     val context = LocalContext.current
-    val maxCols = 8
-    val maxRows = 25
+    val scope = rememberCoroutineScope()
 
-    val sheetNames = remember { mutableStateListOf("Sheet1", "Sheet2") }
-    var activeSheetIndex by remember { mutableStateOf(0) }
-    val sheetsData = remember {
-        mutableStateListOf<MutableMap<String, String>>(
-            mutableStateMapOf(
-                "A1" to if (isRtl) "شرح" else "Item",
-                "B1" to if (isRtl) "تعداد" else "Qty",
-                "C1" to if (isRtl) "قیمت" else "Price",
-                "D1" to if (isRtl) "جمع" else "Total",
-                "A2" to if (isRtl) "محصول ۱" else "Product A",
-                "B2" to "3",
-                "C2" to "150",
-                "D2" to "=B2*C2",
-                "A3" to if (isRtl) "محصول ۲" else "Product B",
-                "B3" to "5",
-                "C3" to "80",
-                "D3" to "=B3*C3",
-                "A4" to if (isRtl) "جمع کل" else "Grand Total",
-                "D4" to "=SUM(D2:D3)"
-            ),
-            mutableStateMapOf()
+    // Phase 1: Auto-save restore
+    val initialWb = remember {
+        ExcelPhase1Engine.loadAutoSaved(context) ?: ExcelWorkbook(
+            title = if (isRtl) "جدول جدید" else "Workbook1",
+            sheets = listOf(ExcelWorksheet(name = if (isRtl) "شیت ۱" else "Sheet1"))
         )
     }
 
-    val rawMap = sheetsData[activeSheetIndex]
-    var selectedRef by remember { mutableStateOf("A1") }
-    var formulaDraft by remember(selectedRef, activeSheetIndex) {
-        mutableStateOf(rawMap[selectedRef].orEmpty())
-    }
-    var filterQuery by remember { mutableStateOf("") }
-    var displayConfig by remember { mutableStateOf(ExcelMobileDisplayConfig()) }
-    var condRule by remember { mutableStateOf<ConditionalRule?>(null) }
+    var wbTitle by remember { mutableStateOf(initialWb.title) }
+    val sheets = remember { mutableStateListOf<ExcelWorksheet>().apply { addAll(initialWb.sheets) } }
+    var activeSheetIdx by remember { mutableStateOf(0) }
+    var selectedCell by remember { mutableStateOf("A1") }
+    var activeTab by remember { mutableStateOf("Home") }
+    var stateTick by remember { mutableIntStateOf(0) }
 
-    var showChartDialog by remember { mutableStateOf(false) }
-    var showCondDialog by remember { mutableStateOf(false) }
-    var showFindDialog by remember { mutableStateOf(false) }
-    var showDisplayDialog by remember { mutableStateOf(false) }
+    // Undo / Redo stacks (snapshots of sheet cells)
+    val undoStack = remember { mutableStateListOf>() }
+    val redoStack = remember { mutableStateListOf>() }
+
+    // Phase 4: Security
+    var securityConfig by remember { mutableStateOf(ExcelSecurityConfig()) }
+
+    // Dialog states
+    var showDataToolsDialog by remember { mutableStateOf(false) }
+    var showPivotDialog by remember { mutableStateOf(false) }
+    var showChartsDialog by remember { mutableStateOf(false) }
     var showTemplatesDialog by remember { mutableStateOf(false) }
+    var showSecurityDialog by remember { mutableStateOf(false) }
+    var showPrintDialog by remember { mutableStateOf(false) }
+    var showPhase5Dialog by remember { mutableStateOf(false) }
+    var showVersionsDialog by remember { mutableStateOf(false) }
+    var showRenameSheetDialog by remember { mutableStateOf(false) }
 
-    val selectedColLetter = remember(selectedRef) {
-        selectedRef.takeWhile { it.isLetter() }.ifBlank { "A" }
-    }
-    val selectedRowNum = remember(selectedRef) {
-        selectedRef.dropWhile { it.isLetter() }.toIntOrNull() ?: 1
+    val visibleSheetIndices = sheets.indices.filter { !sheets[it].hidden }
+    val safeSheetIdx = if (activeSheetIdx in visibleSheetIndices) activeSheetIdx
+    else visibleSheetIndices.firstOrNull() ?: 0
+    val currentSheet = sheets[safeSheetIdx]
+
+    val currentWorkbook = remember(wbTitle, sheets.toList(), stateTick) {
+        ExcelWorkbook(title = wbTitle, sheets = sheets.toList())
     }
 
-    fun moveCell(dCol: Int, dRow: Int) {
-        val cIdx = (selectedColLetter.first().code - 'A'.code + dCol).coerceIn(0, maxCols - 1)
-        val rIdx = (selectedRowNum + dRow).coerceIn(1, maxRows)
-        selectedRef = "${('A' + cIdx)}$rIdx"
+    // Phase 1: Auto-save
+    LaunchedEffect(wbTitle, sheets.toList(), stateTick) {
+        ExcelPhase1Engine.autoSave(context, currentWorkbook)
     }
 
-    fun exportCsv() {
-        try {
-            val sb = StringBuilder()
-            for (r in 1..maxRows) {
-                val vals = (0 until maxCols).map { c ->
-                    val ref = "${('A' + c)}$r"
-                    ExcelFormulas.evaluate(rawMap[ref].orEmpty(), rawMap).replace("\"", "\"\"")
-                }
-                if (vals.any { it.isNotBlank() }) {
-                    sb.appendLine(vals.joinToString(",") { "\"$it\"" })
-                }
-            }
-            val dir = context.getExternalFilesDir(null) ?: context.filesDir
-            val file = File(dir, "${sheetNames[activeSheetIndex]}.csv")
-            file.writeText(sb.toString())
+    fun pushUndo() {
+        undoStack.add(currentSheet.cells.toMap())
+        if (undoStack.size > 30) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+
+    fun setCellValue(ref: String, value: String) {
+        if (securityConfig.readOnlyLock || currentSheet.protected) {
             Toast.makeText(
                 context,
-                if (isRtl) "ذخیره شد: ${file.name}" else "Saved: ${file.name}",
+                if (isRtl) "شیت یا فایل محافظت شده است" else "Sheet is protected",
                 Toast.LENGTH_SHORT
             ).show()
-        } catch (e: Exception) {
-            Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pushUndo()
+        if (value.isEmpty()) currentSheet.cells.remove(ref) else currentSheet.cells[ref] = value
+        stateTick++
+    }
+
+    fun updateSelectedStyle(transform: (ExcelCellStyle) -> ExcelCellStyle) {
+        val cur = currentSheet.styles[selectedCell] ?: ExcelCellStyle()
+        currentSheet.styles[selectedCell] = transform(cur)
+        stateTick++
+    }
+
+    // Phase 5: Import CSV / TXT / XLSX
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val lower = uri.toString().lowercase()
+            scope.launch {
+                val res = if (lower.endsWith(".xlsx")) {
+                    ExcelPhase5Engine.importXlsxBasic(context, uri)
+                } else {
+                    ExcelPhase5Engine.importCsvOrText(context, uri)
+                }
+                res.onSuccess { importedCells ->
+                    pushUndo()
+                    currentSheet.cells.clear()
+                    currentSheet.cells.putAll(importedCells)
+                    stateTick++
+                    Toast.makeText(
+                        context,
+                        if (isRtl) "وارد شد (${importedCells.size} سلول)" else "Imported ${importedCells.size} cells",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }.onFailure {
+                    Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
+
+    val selectedStyle = currentSheet.styles[selectedCell] ?: ExcelCellStyle()
+    val rawSelectedValue = currentSheet.cells[selectedCell].orEmpty()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
     ) {
-        // Top Toolbar
+        // Top Header + Quick Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surface)
+                .border(1.dp, palette.border)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            BasicTextField(
+                value = wbTitle,
+                onValueChange = { if (!securityConfig.readOnlyLock) wbTitle = it },
+                singleLine = true,
+                cursorBrush = SolidColor(ExcelAccent),
+                textStyle = TextStyle(color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+            )
+            Row {
+                IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = "Import", tint = palette.text, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = {
+                        ExcelPhase1Engine.saveSnapshot(
+                            context,
+                            currentWorkbook,
+                            if (isRtl) "نسخه ${currentSheet.name}" else "Snapshot ${currentSheet.name}"
+                        )
+                        Toast.makeText(context, if (isRtl) "نسخه ذخیره شد" else "Snapshot saved", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = "Snapshot", tint = ExcelAccent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Ribbon Tabs
+        val tabs = listOf("Home", "Formulas", "Data", "Charts", "Review", "Export")
+        val tabsFa = mapOf(
+            "Home" to "خانه",
+            "Formulas" to "فرمول‌ها",
+            "Data" to "داده",
+            "Charts" to "نمودار",
+            "Review" to "بازبینی",
+            "Export" to "خروجی"
+        )
+        ScrollableTabRow(
+            selectedTabIndex = tabs.indexOf(activeTab).coerceAtLeast(0),
+            containerColor = palette.surface,
+            contentColor = ExcelAccent,
+            edgePadding = 4.dp
+        ) {
+            tabs.forEach { tab ->
+                val sel = activeTab == tab
+                Tab(
+                    selected = sel,
+                    onClick = { activeTab = tab },
+                    text = {
+                        Text(
+                            text = if (isRtl) tabsFa[tab] ?: tab else tab,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) ExcelAccent else palette.textMuted
+                        )
+                    }
+                )
+            }
+        }
+
+        // Ribbon Toolbar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.card)
                 .border(1.dp, palette.border)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ExcelActionChip(
-                label = if (displayConfig.cardsViewMode) (if (isRtl) "نمای جدول" else "Grid View")
-                else (if (isRtl) "نمای کارتی" else "Cards View"),
-                active = displayConfig.cardsViewMode,
-                palette = palette
-            ) { displayConfig = displayConfig.copy(cardsViewMode = !displayConfig.cardsViewMode) }
-
-            ExcelActionChip(if (isRtl) "نمودار" else "Chart", false, palette) { showChartDialog = true }
-            ExcelActionChip(if (isRtl) "رنگ شرطی" else "Format", condRule != null, palette) { showCondDialog = true }
-            ExcelActionChip(if (isRtl) "جستجو" else "Find", false, palette) { showFindDialog = true }
-            ExcelActionChip(if (isRtl) "قالب‌ها" else "Templates", false, palette) { showTemplatesDialog = true }
-            ExcelActionChip(if (isRtl) "نمایش" else "Display", false, palette) { showDisplayDialog = true }
-            ExcelActionChip(if (isRtl) "+ ردیف" else "+ Row", false, palette) {
-                ExcelDataTools.insertRowAt(rawMap, selectedRowNum, maxCols, maxRows)
+            when (activeTab) {
+                "Home" -> {
+                    ExcelChip("Undo", false, palette) {
+                        if (undoStack.isNotEmpty()) {
+                            redoStack.add(currentSheet.cells.toMap())
+                            val prev = undoStack.removeAt(undoStack.lastIndex)
+                            currentSheet.cells.clear()
+                            currentSheet.cells.putAll(prev)
+                            stateTick++
+                        }
+                    }
+                    ExcelChip("Redo", false, palette) {
+                        if (redoStack.isNotEmpty()) {
+                            undoStack.add(currentSheet.cells.toMap())
+                            val next = redoStack.removeAt(redoStack.lastIndex)
+                            currentSheet.cells.clear()
+                            currentSheet.cells.putAll(next)
+                            stateTick++
+                        }
+                    }
+                    ExcelChip(if (isRtl) "کپی" else "Copy", false, palette) {
+                        ExcelPhase2Engine.copyCell(currentSheet.cells, selectedCell)
+                    }
+                    ExcelChip(if (isRtl) "برش" else "Cut", false, palette) {
+                        pushUndo()
+                        ExcelPhase2Engine.cutCell(currentSheet.cells, selectedCell)
+                        stateTick++
+                    }
+                    ExcelChip(if (isRtl) "چسباندن" else "Paste", false, palette) {
+                        pushUndo()
+                        ExcelPhase2Engine.pasteCell(currentSheet.cells, selectedCell)
+                        stateTick++
+                    }
+                    ExcelChip("B", selectedStyle.isBold, palette) { updateSelectedStyle { it.copy(isBold = !it.isBold) } }
+                    ExcelChip("I", selectedStyle.isItalic, palette) { updateSelectedStyle { it.copy(isItalic = !it.isItalic) } }
+                    ExcelChip("U", selectedStyle.isUnderline, palette) { updateSelectedStyle { it.copy(isUnderline = !it.isUnderline) } }
+                    ExcelChip("%", selectedStyle.numberFormat == ExcelNumberFormat.PERCENT, palette) {
+                        updateSelectedStyle {
+                            it.copy(
+                                numberFormat = if (it.numberFormat == ExcelNumberFormat.PERCENT)
+                                    ExcelNumberFormat.GENERAL else ExcelNumberFormat.PERCENT
+                            )
+                        }
+                    }
+                    ExcelChip("$", selectedStyle.numberFormat == ExcelNumberFormat.CURRENCY, palette) {
+                        updateSelectedStyle {
+                            it.copy(
+                                numberFormat = if (it.numberFormat == ExcelNumberFormat.CURRENCY)
+                                    ExcelNumberFormat.GENERAL else ExcelNumberFormat.CURRENCY
+                            )
+                        }
+                    }
+                }
+                "Formulas" -> {
+                    listOf(
+                        "=SUM(A1:A5)", "=AVERAGE(A1:A5)", "=MIN(A1:A5)", "=MAX(A1:A5)",
+                        "=IF(A1>10,\"OK\",\"NO\")", "=AND(A1>0,B1>0)", "=OR(A1>0,B1>0)",
+                        "=LEFT(A1,3)", "=RIGHT(A1,3)", "=TODAY()", "=NOW()"
+                    ).forEach { formula ->
+                        ExcelChip(formula, false, palette) { setCellValue(selectedCell, formula) }
+                    }
+                    ExcelChip(if (isRtl) "پرکردن خودکار ↓" else "AutoFill ↓", true, palette) {
+                        pushUndo()
+                        ExcelPhase2Engine.autoFillDown(currentSheet.cells, selectedCell, 5)
+                        stateTick++
+                    }
+                }
+                "Data" -> {
+                    ExcelChip(if (isRtl) "مرتب‌سازی / حذف تکراری" else "Sort & Tools", true, palette) {
+                        showDataToolsDialog = true
+                    }
+                    ExcelChip(if (isRtl) "جدول محوری (Pivot)" else "Pivot Table", false, palette) {
+                        showPivotDialog = true
+                    }
+                }
+                "Charts" -> {
+                    ExcelChip(if (isRtl) "نمودار ستونی/خطی/دایره‌ای" else "Charts", true, palette) {
+                        showChartsDialog = true
+                    }
+                    ExcelChip(if (isRtl) "قالب‌ها" else "Templates", false, palette) {
+                        showTemplatesDialog = true
+                    }
+                }
+                "Review" -> {
+                    ExcelChip(if (isRtl) "تاریخچه نسخه‌ها" else "Versions", false, palette) { showVersionsDialog = true }
+                    ExcelChip(if (isRtl) "امنیت / قفل" else "Security", securityConfig.readOnlyLock || securityConfig.hasPassword, palette) {
+                        showSecurityDialog = true
+                    }
+                    ExcelChip(if (isRtl) "محافظت شیت" else "Protect Sheet", currentSheet.protected, palette) {
+                        ExcelPhase1Engine.toggleSheetProtection(sheets, safeSheetIdx)
+                        stateTick++
+                    }
+                }
+                "Export" -> {
+                    ExcelChip(if (isRtl) "وارد کردن CSV/XLSX" else "Import", false, palette) { importLauncher.launch(arrayOf("*/*")) }
+                    ExcelChip(if (isRtl) "چاپ با تنظیمات" else "Print", false, palette) { showPrintDialog = true }
+                    ExcelChip(if (isRtl) "خروجی CSV/PDF و همگام‌سازی" else "Export & Sync", true, palette) {
+                        showPhase5Dialog = true
+                    }
+                }
             }
-            ExcelActionChip(if (isRtl) "حذف ردیف" else "Del Row", false, palette) {
-                ExcelDataTools.deleteRowAt(rawMap, selectedRowNum)
-            }
-            ExcelActionChip("CSV", false, palette) { exportCsv() }
         }
 
         // Formula Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.card)
+                .background(palette.surface)
                 .border(1.dp, palette.border)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = ExcelAccent.copy(alpha = 0.16f)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(ExcelAccent.copy(alpha = 0.16f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = selectedRef,
-                    color = ExcelAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                )
+                Text(selectedCell, color = ExcelAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
-            Text("fx", color = ExcelAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             BasicTextField(
-                value = formulaDraft,
-                onValueChange = {
-                    formulaDraft = it
-                    rawMap[selectedRef] = it
-                },
+                value = rawSelectedValue,
+                onValueChange = { setCellValue(selectedCell, it) },
                 singleLine = true,
                 cursorBrush = SolidColor(ExcelAccent),
                 textStyle = TextStyle(color = palette.text, fontSize = 13.sp),
-                modifier = Modifier
-                    .weight(1f)
-                    .background(palette.surface, RoundedCornerShape(6.dp))
-                    .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                modifier = Modifier.weight(1f)
             )
         }
 
-        // Quick Filter + Mobile D-Pad/Formula Bar
-        ExcelQuickFilterBar(
-            query = filterQuery,
-            onQueryChange = { filterQuery = it },
-            palette = palette,
-            isRtl = isRtl
-        )
+        // Spreadsheet Grid (A..H x 1..20)
+        val cols = ('A'..'H').toList()
+        val rows = (1..20).toList()
+        val colWidth = 92.dp
+        val rowHeight = 36.dp
 
-        ExcelMobileCellEditorBar(
-            palette = palette,
-            onAppendToken = { tok ->
-                formulaDraft += tok
-                rawMap[selectedRef] = formulaDraft
-            },
-            onMoveCell = { dc, dr -> moveCell(dc, dr) }
-        )
-
-        // Main Workspace: Cards View or Grid View
-        if (displayConfig.cardsViewMode) {
-            ExcelMobileCardsView(
-                rawMap = rawMap,
-                cols = maxCols,
-                rows = maxRows,
-                filterQuery = filterQuery,
-                palette = palette,
-                isRtl = isRtl,
-                onSelectCell = { ref -> selectedRef = ref },
-                modifier = Modifier.weight(1f)
-            )
-        } else {
-            val hScroll = rememberScrollState()
-            val rowNums = remember(rawMap.size, filterQuery) {
-                val base = (if (displayConfig.freezeRow1) 2 else 1)..maxRows
-                if (filterQuery.isBlank()) base.toList()
-                else base.filter { r ->
-                    (0 until maxCols).any { c ->
-                        val ref = "${('A' + c)}$r"
-                        ExcelFormulas.evaluate(rawMap[ref].orEmpty(), rawMap)
-                            .contains(filterQuery, ignoreCase = true)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            // Header Row
+            item {
+                Row {
+                    Box(
+                        modifier = Modifier.size(width = 44.dp, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
+                        contentAlignment = Alignment.Center
+                    ) { Text("#", color = palette.textMuted, fontSize = 11.sp) }
+                    cols.forEach { col ->
+                        Box(
+                            modifier = Modifier.size(width = colWidth, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
+                            contentAlignment = Alignment.Center
+                        ) { Text(col.toString(), color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                // Column Headers
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(palette.surface)
-                        .horizontalScroll(hScroll)
-                ) {
+            items(rows) { r ->
+                Row {
                     Box(
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(28.dp)
-                            .border(0.5.dp, palette.border),
+                        modifier = Modifier.size(width = 44.dp, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Text("", fontSize = 10.sp)
-                    }
-                    for (c in 0 until maxCols) {
-                        val letter = ('A' + c).toString()
+                    ) { Text(r.toString(), color = palette.textMuted, fontSize = 11.sp) }
+
+                    cols.forEach { col ->
+                        val ref = "$col$r"
+                        val isSel = ref == selectedCell
+                        val raw = currentSheet.cells[ref].orEmpty()
+                        val st = currentSheet.styles[ref] ?: ExcelCellStyle()
+
+                        val evaluated = remember(raw, currentSheet.cells.toMap(), stateTick) {
+                            if (securityConfig.hideFormulas && raw.startsWith("=")) "•••"
+                            else if (raw.startsWith("=")) ExcelPhase2Engine.evaluateAdvanced(raw, currentSheet.cells)
+                            else raw
+                        }
+                        val displayText = ExcelPhase1Engine.formatCellDisplay(evaluated, st.numberFormat)
+
                         Box(
                             modifier = Modifier
-                                .width(displayConfig.cellWidthDp.dp)
-                                .height(28.dp)
+                                .size(width = colWidth, height = rowHeight)
                                 .background(
-                                    if (letter == selectedColLetter) ExcelAccent.copy(alpha = 0.18f)
-                                    else palette.surface
+                                    when {
+                                        isSel -> ExcelAccent.copy(alpha = 0.16f)
+                                        st.bgColorHex != null -> Color(st.bgColorHex)
+                                        else -> palette.bg
+                                    }
                                 )
-                                .border(0.5.dp, palette.border),
-                            contentAlignment = Alignment.Center
+                                .border(
+                                    width = if (isSel) 1.5.dp else 0.5.dp,
+                                    color = if (isSel) ExcelAccent else palette.border
+                                )
+                                .clickable { selectedCell = ref }
+                                .padding(horizontal = 5.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = letter,
-                                color = if (letter == selectedColLetter) ExcelAccent else palette.textMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
+                                text = displayText,
+                                color = st.textColorHex?.let { Color(it) } ?: palette.text,
+                                fontSize = st.fontSizeSp.sp,
+                                fontWeight = if (st.isBold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (st.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                textDecoration = if (st.isUnderline) TextDecoration.Underline else TextDecoration.None,
+                                textAlign = if (isRtl) TextAlign.Right else TextAlign.Left,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
                 }
-
-                // Frozen Row 1
-                if (displayConfig.freezeRow1) {
-                    ExcelGridRow(
-                        rowNum = 1,
-                        maxCols = maxCols,
-                        rawMap = rawMap,
-                        selectedRef = selectedRef,
-                        displayConfig = displayConfig,
-                        condRule = condRule,
-                        palette = palette,
-                        hScroll = hScroll,
-                        isHeaderRow = true,
-                        onSelectCell = { selectedRef = it }
-                    )
-                }
-
-                // Scrollable Rows
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(rowNums.size) { i ->
-                        ExcelGridRow(
-                            rowNum = rowNums[i],
-                            maxCols = maxCols,
-                            rawMap = rawMap,
-                            selectedRef = selectedRef,
-                            displayConfig = displayConfig,
-                            condRule = condRule,
-                            palette = palette,
-                            hScroll = hScroll,
-                            isHeaderRow = false,
-                            onSelectCell = { selectedRef = it }
-                        )
-                    }
-                }
             }
         }
 
-        // Live Column Summary
-        ExcelMobileSummaryStrip(
-            colLetter = selectedColLetter,
-            rawMap = rawMap,
-            maxRows = maxRows,
-            palette = palette
-        )
-
-        // Sheet Tabs Bar
-        Row(
+        // Bottom Sheet Tabs Bar
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surface)
                 .border(1.dp, palette.border)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            sheetNames.forEachIndexed { idx, name ->
-                ExcelActionChip(name, idx == activeSheetIndex, palette) {
-                    activeSheetIndex = idx
+            item {
+                IconButton(
+                    onClick = {
+                        activeSheetIdx = ExcelPhase1Engine.addSheet(sheets, if (isRtl) "شیت " else "Sheet")
+                        stateTick++
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) { Icon(Icons.Default.Add, contentDescription = "Add Sheet", tint = ExcelAccent) }
+            }
+            itemsIndexed(sheets) { idx, sh ->
+                if (sh.hidden) return@itemsIndexed
+                val sel = idx == safeSheetIdx
+                Surface(
+                    onClick = {
+                        if (sel) showRenameSheetDialog = true else activeSheetIdx = idx
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (sel) ExcelAccent else palette.card,
+                    modifier = Modifier.border(1.dp, if (sel) ExcelAccent else palette.border, RoundedCornerShape(6.dp))
+                ) {
+                    Text(
+                        text = sh.name + if (sh.protected) " 🔒" else "",
+                        color = if (sel) Color.White else palette.text,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
-            ExcelActionChip("+", false, palette) {
-                sheetNames.add("Sheet${sheetNames.size + 1}")
-                sheetsData.add(mutableStateMapOf())
-                activeSheetIndex = sheetNames.lastIndex
-            }
         }
     }
 
-    if (showChartDialog) {
-        val chartData = (2..maxRows).mapNotNull { r ->
-            val v = ExcelFormulas.evaluate(rawMap["$selectedColLetter$r"].orEmpty(), rawMap).toDoubleOrNull()
-                ?: return@mapNotNull null
-            val lbl = rawMap["A$r"]?.takeIf { it.isNotBlank() } ?: "R$r"
-            lbl to v
-        }
-        ExcelChartDialog(
-            title = if (isRtl) "نمودار ستون $selectedColLetter" else "Chart for Column $selectedColLetter",
-            data = chartData,
-            palette = palette,
-            isRtl = isRtl,
-            onDismiss = { showChartDialog = false }
-        )
+    // Dialogs (Phases 1..5)
+    if (showDataToolsDialog) {
+        ExcelDataToolsDialog(currentSheet.cells, palette, isRtl) { stateTick++; showDataToolsDialog = false }
     }
-
-    if (showCondDialog) {
-        ConditionalFormatDialog(
-            palette = palette,
-            isRtl = isRtl,
-            onApply = { condRule = it },
-            onClear = { condRule = null },
-            onDismiss = { showCondDialog = false }
-        )
+    if (showPivotDialog) {
+        ExcelPivotTableDialog(currentSheet.cells, palette, isRtl) { showPivotDialog = false }
     }
-
-    if (showFindDialog) {
-        ExcelFindReplaceDialog(
-            palette = palette,
-            isRtl = isRtl,
-            onReplace = { f, r ->
-                val count = ExcelDataTools.findAndReplace(rawMap, f, r)
-                formulaDraft = rawMap[selectedRef].orEmpty()
-                Toast.makeText(
-                    context,
-                    if (isRtl) "$count سلول جایگزین شد" else "Replaced $count cell(s)",
-                    Toast.LENGTH_SHORT
-                ).show()
-            },
-            onDismiss = { showFindDialog = false }
-        )
+    if (showChartsDialog) {
+        ExcelChartsDialog(currentSheet.cells, palette, isRtl) { showChartsDialog = false }
     }
-
-    if (showDisplayDialog) {
-        ExcelDisplaySettingsDialog(
-            current = displayConfig,
-            palette = palette,
-            isRtl = isRtl,
-            onApply = { displayConfig = it },
-            onDismiss = { showDisplayDialog = false }
-        )
-    }
-
     if (showTemplatesDialog) {
         ExcelTemplatesDialog(
+            currentCells = currentSheet.cells,
             palette = palette,
             isRtl = isRtl,
-            onSelect = { tpl ->
-                rawMap.clear()
-                rawMap.putAll(if (isRtl) tpl.cellsFa else tpl.cellsEn)
-                formulaDraft = rawMap[selectedRef].orEmpty()
+            onApplyTemplate = { tpl ->
+                pushUndo()
+                currentSheet.cells.clear()
+                currentSheet.cells.putAll(tpl.cells)
+                stateTick++
             },
             onDismiss = { showTemplatesDialog = false }
         )
     }
-}
-
-@Composable
-private fun ExcelGridRow(
-    rowNum: Int,
-    maxCols: Int,
-    rawMap: Map<String, String>,
-    selectedRef: String,
-    displayConfig: ExcelMobileDisplayConfig,
-    condRule: ConditionalRule?,
-    palette: AppPalette,
-    hScroll: androidx.compose.foundation.ScrollState,
-    isHeaderRow: Boolean,
-    onSelectCell: (String) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(hScroll)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(42.dp)
-                .height(displayConfig.rowHeightDp.dp)
-                .background(palette.surface)
-                .border(0.5.dp, palette.border),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = rowNum.toString(),
-                color = palette.textMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        for (c in 0 until maxCols) {
-            val ref = "${('A' + c)}$rowNum"
-            val isSelected = ref == selectedRef
-            val evaluated = ExcelFormulas.evaluate(rawMap[ref].orEmpty(), rawMap)
-            val condBg = if (!isHeaderRow && condRule?.matches(evaluated) == true) condRule.bgColor else Color.Transparent
-
-            Box(
-                modifier = Modifier
-                    .width(displayConfig.cellWidthDp.dp)
-                    .height(displayConfig.rowHeightDp.dp)
-                    .background(
-                        when {
-                            isSelected -> ExcelAccent.copy(alpha = 0.22f)
-                            condBg != Color.Transparent -> condBg
-                            isHeaderRow -> palette.surface
-                            else -> palette.card
+    if (showSecurityDialog) {
+        ExcelSecurityDialog(securityConfig, palette, isRtl, onApply = { securityConfig = it }) { showSecurityDialog = false }
+    }
+    if (showPrintDialog) {
+        ExcelPrintDialog(wbTitle, currentSheet.cells, palette, isRtl) { showPrintDialog = false }
+    }
+    if (showPhase5Dialog) {
+        ExcelPhase5ExportSyncDialog(currentWorkbook, currentSheet.cells, palette, isRtl) { showPhase5Dialog = false }
+    }
+    if (showVersionsDialog) {
+        val snaps = remember { ExcelPhase1Engine.loadSnapshots(context) }
+        AlertDialog(
+            onDismissRequest = { showVersionsDialog = false },
+            containerColor = palette.card,
+            title = { Text(if (isRtl) "تاریخچه نسخه‌ها" else "Version History", color = palette.text, fontWeight = FontWeight.Bold) },
+            text = {
+                if (snaps.isEmpty()) {
+                    Text(if (isRtl) "نسخه‌ای ذخیره نشده است." else "No snapshots saved.", color = palette.textMuted, fontSize = 12.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(snaps) { s ->
+                            Surface(
+                                onClick = {
+                                    ExcelPhase1Engine.fromJson(s.jsonSnapshot)?.let { restored ->
+                                        wbTitle = restored.title
+                                        sheets.clear()
+                                        sheets.addAll(restored.sheets)
+                                        activeSheetIdx = 0
+                                        stateTick++
+                                    }
+                                    showVersionsDialog = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.surface,
+                                modifier = Modifier.fillMaxWidth().border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(s.label, color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(s.timestamp, color = palette.textMuted, fontSize = 11.sp)
+                                }
+                            }
                         }
-                    )
-                    .border(
-                        width = if (isSelected) 1.5.dp else if (displayConfig.showGridlines) 0.5.dp else 0.dp,
-                        color = if (isSelected) ExcelAccent else palette.border
-                    )
-                    .clickable { onSelectCell(ref) }
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    text = evaluated,
-                    color = palette.text,
-                    fontSize = displayConfig.fontSizeSp.sp,
-                    fontWeight = if (isHeaderRow) FontWeight.Bold else FontWeight.Normal,
-                    textAlign = TextAlign.Start,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVersionsDialog = false }) { Text(if (isRtl) "بستن" else "Close", color = palette.textMuted) }
             }
-        }
+        )
+    }
+    if (showRenameSheetDialog) {
+        var nameDraft by remember { mutableStateOf(currentSheet.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameSheetDialog = false },
+            containerColor = palette.card,
+            title = { Text(if (isRtl) "مدیریت شیت" else "Sheet Actions", color = palette.text) },
+            text = {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text(if (isRtl) "نام شیت" else "Sheet name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        ExcelPhase1Engine.renameSheet(sheets, safeSheetIdx, nameDraft)
+                        stateTick++
+                        showRenameSheetDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ExcelAccent)
+                ) { Text(if (isRtl) "تغییر نام" else "Rename") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        activeSheetIdx = ExcelPhase1Engine.duplicateSheet(sheets, safeSheetIdx)
+                        stateTick++
+                        showRenameSheetDialog = false
+                    }) { Text(if (isRtl) "کپی" else "Copy") }
+                    TextButton(onClick = {
+                        activeSheetIdx = ExcelPhase1Engine.deleteSheet(sheets, safeSheetIdx)
+                        stateTick++
+                        showRenameSheetDialog = false
+                    }) { Text(if (isRtl) "حذف" else "Delete", color = Color(0xFFEF4444)) }
+                }
+            }
+        )
     }
 }
 
 @Composable
-private fun ExcelActionChip(
+private fun ExcelChip(
     label: String,
     active: Boolean,
     palette: AppPalette,
@@ -494,19 +625,15 @@ private fun ExcelActionChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
-        color = if (active) ExcelAccent.copy(alpha = if (palette.isDark) 0.34f else 0.16f) else palette.card,
-        modifier = Modifier.border(
-            1.dp,
-            if (active) ExcelAccent else palette.border,
-            RoundedCornerShape(6.dp)
-        )
+        color = if (active) ExcelAccent.copy(alpha = if (palette.isDark) 0.35f else 0.16f) else palette.card,
+        modifier = Modifier.border(1.dp, if (active) ExcelAccent else palette.border, RoundedCornerShape(6.dp))
     ) {
         Text(
             text = label,
             color = if (active) ExcelAccent else palette.text,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
         )
     }
 }
