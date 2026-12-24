@@ -40,6 +40,32 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Auto-Organize Kotlin Sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="app/src/main/java/com/office/suite"
+          mkdir -p "$TARGET/ui"
+
+          # Move/copy MainActivity.kt if it is in the repo root
+          if [ -f "MainActivity.kt" ]; then
+            cp "MainActivity.kt" "$TARGET/MainActivity.kt"
+          fi
+
+          # Move/copy any other .kt files sitting in the repo root
+          for f in *.kt; do
+            [ -f "$f" ] || continue
+            cp "$f" "$TARGET/$f"
+          done
+
+          # Copy entire ui folder recursively if it is in the repo root
+          if [ -d "ui" ]; then
+            cp -rf ui/. "$TARGET/ui/"
+          fi
+
+          echo "=== Files ready in $TARGET ==="
+          find "$TARGET" -type f | sort
+
       - name: Generate Ali Office App Icons
         shell: bash
         run: |
@@ -60,7 +86,6 @@ jobs:
                   r = int(s * 0.22)
                   draw.rounded_rectangle((0, 0, s - 1, s - 1), radius=r, fill=(0, 0, 0, 255))
 
-              # Word Blue (left leg)
               draw.polygon([
                   (s * 0.46, s * 0.20),
                   (s * 0.54, s * 0.20),
@@ -68,7 +93,6 @@ jobs:
                   (s * 0.19, s * 0.80)
               ], fill=(24, 90, 189, 255))
 
-              # Excel Green (right leg)
               draw.polygon([
                   (s * 0.46, s * 0.20),
                   (s * 0.54, s * 0.20),
@@ -76,7 +100,6 @@ jobs:
                   (s * 0.70, s * 0.80)
               ], fill=(16, 124, 65, 255))
 
-              # Slides Orange (crossbar)
               draw.polygon([
                   (s * 0.31, s * 0.52),
                   (s * 0.69, s * 0.52),
@@ -84,7 +107,6 @@ jobs:
                   (s * 0.27, s * 0.62)
               ], fill=(196, 62, 28, 255))
 
-              # PDF Red (bottom-right accent)
               draw.polygon([
                   (s * 0.63, s * 0.62),
                   (s * 0.73, s * 0.62),
