@@ -2,6 +2,7 @@ package com.office.suite.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import com.itextpdf.kernel.colors.DeviceRgb
 import com.itextpdf.kernel.font.PdfFontFactory
@@ -17,7 +18,6 @@ import com.itextpdf.kernel.utils.PdfMerger
 import com.itextpdf.layout.Document
 import com.itextpdf.layout.element.Paragraph
 import com.itextpdf.layout.properties.TextAlignment
-import io.legere.pdfiumandroid.PdfiumCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -37,7 +37,7 @@ data class PdfDocMetadata(
 
 /**
  * موتور سنگین رندر و پردازش PDF با ترکیب:
- * - PDFium (رندر فوق‌سریع بومی صفحات به Bitmap با کیفیت بالا)
+ * - PdfRenderer بومی اندروید (رندر سریع صفحات به Bitmap بدون خطای API)
  * - iText 8 (ادغام، تقسیم، رمزگذاری AES-256، چرخش، واترمارک، استخراج متن و ساخت PDF)
  */
 object PdfHeavyEngine {
@@ -59,7 +59,7 @@ object PdfHeavyEngine {
     }
 
     // -------------------------------------------------------------------------
-    // ۱) رندر سریع بومی با PDFium
+    // ۱) رندر سریع بومی با PdfRenderer
     // -------------------------------------------------------------------------
 
     suspend fun getPageCount(
@@ -68,15 +68,11 @@ object PdfHeavyEngine {
         password: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val core = PdfiumCore(context)
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
             pfd.use { fd ->
-                val doc = core.newDocument(fd, password)
-                try {
-                    core.getPageCount(doc)
-                } finally {
-                    core.closeDocument(doc)
+                PdfRenderer(fd).use { renderer ->
+                    renderer.pageCount
                 }
             }
         }
@@ -90,34 +86,20 @@ object PdfHeavyEngine {
         password: String? = null
     ): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
-            val core = PdfiumCore(context)
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
             pfd.use { fd ->
-                val doc = core.newDocument(fd, password)
-                try {
-                    val count: Int = core.getPageCount(doc)
+                PdfRenderer(fd).use { renderer ->
+                    val count = renderer.pageCount
                     if (count <= 0) throw IllegalStateException("PDF has no pages")
                     val safePage = pageIndex.coerceIn(0, count - 1)
-                    core.openPage(doc, safePage)
-
-                    val width = (core.getPageWidthPoint(doc, safePage) * scale).toInt().coerceIn(200, 4096)
-                    val height = (core.getPageHeightPoint(doc, safePage) * scale).toInt().coerceIn(200, 4096)
-
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    core.renderPageBitmap(
-                        doc,
-                        bitmap,
-                        safePage,
-                        0,
-                        0,
-                        width,
-                        height,
-                        true
-                    )
-                    bitmap
-                } finally {
-                    core.closeDocument(doc)
+                    renderer.openPage(safePage).use { page ->
+                        val width = (page.width * scale).toInt().coerceIn(200, 4096)
+                        val height = (page.height * scale).toInt().coerceIn(200, 4096)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmap
+                    }
                 }
             }
         }
@@ -284,7 +266,7 @@ object PdfHeavyEngine {
                     permissions,
                     EncryptionConstants.ENCRYPTION_AES_256
                 )
-                val pdfDoc = PdfDocument(PdfReader(temp), PdfWriter(outFile, writerProps))
+                val pdfDoc = PdfDocument(PdfReader(temp), PdfWriter(outFile.absolutePath, writerProps))
                 pdfDoc.close()
                 outFile
             } finally {
@@ -304,7 +286,7 @@ object PdfHeavyEngine {
             try {
                 val outFile = outputFile(context, outputName)
                 val readerProps = ReaderProperties().setPassword(password.toByteArray(Charsets.UTF_8))
-                val pdfDoc = PdfDocument(PdfReader(temp, readerProps), PdfWriter(outFile))
+                val pdfDoc = PdfDocument(PdfReader(temp, readerProps), PdfWriter(outFile.absolutePath))
                 pdfDoc.close()
                 outFile
             } finally {
