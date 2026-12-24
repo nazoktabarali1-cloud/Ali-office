@@ -93,7 +93,12 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/NOTICE"
+            )
         }
     }
 }
@@ -110,6 +115,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.foundation:foundation")
+
+    // موتور واقعی پردازش، جستجو، رمزگذاری و فرم‌های PDF
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+
+    // موتور OCR آفلاین برای استخراج متن فارسی و انگلیسی
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.7.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
