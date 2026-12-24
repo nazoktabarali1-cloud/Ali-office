@@ -36,10 +36,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.office.suite.AppPalette
 import kotlinx.coroutines.launch
-import java.util.ArrayList
 import java.util.Locale
 
 private val ExcelAccent = Color(0xFF107C41)
+
+private class ExcelHistoryStack {
+    private val items: MutableList> = mutableListOf()
+
+    fun push(snapshot: Map<String, String>) {
+        items.add(snapshot)
+        if (items.size > 30) {
+            items.removeAt(0)
+        }
+    }
+
+    fun popOrNull(): Map<String, String>? {
+        return if (items.isNotEmpty()) items.removeAt(items.size - 1) else null
+    }
+
+    fun clear() {
+        items.clear()
+    }
+}
 
 @Composable
 fun ExcelScreen(
@@ -65,9 +83,9 @@ fun ExcelScreen(
     var stateTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
-    // Undo / Redo stacks (صریح با java.util.ArrayList برای جلوگیری از تداخل کامپایلری)
-    val undoStack = remember { ArrayList>() }
-    val redoStack = remember { ArrayList>() }
+    // Undo / Redo stacks
+    val undoStack = remember { ExcelHistoryStack() }
+    val redoStack = remember { ExcelHistoryStack() }
 
     // Phase 4: Security
     var securityConfig by remember { mutableStateOf(ExcelSecurityConfig()) }
@@ -98,8 +116,7 @@ fun ExcelScreen(
     }
 
     fun pushUndo() {
-        undoStack.add(currentSheet.cells.toMap())
-        if (undoStack.size > 30) undoStack.removeAt(0)
+        undoStack.push(currentSheet.cells.toMap())
         redoStack.clear()
     }
 
@@ -281,18 +298,18 @@ fun ExcelScreen(
             when (activeTab) {
                 "Home" -> {
                     ExcelChip("Undo", false, palette) {
-                        if (undoStack.size > 0) {
-                            redoStack.add(currentSheet.cells.toMap())
-                            val prev = undoStack.removeAt(undoStack.size - 1)
+                        val prev = undoStack.popOrNull()
+                        if (prev != null) {
+                            redoStack.push(currentSheet.cells.toMap())
                             currentSheet.cells.clear()
                             currentSheet.cells.putAll(prev)
                             stateTick++
                         }
                     }
                     ExcelChip("Redo", false, palette) {
-                        if (redoStack.size > 0) {
-                            undoStack.add(currentSheet.cells.toMap())
-                            val next = redoStack.removeAt(redoStack.size - 1)
+                        val next = redoStack.popOrNull()
+                        if (next != null) {
+                            undoStack.push(currentSheet.cells.toMap())
                             currentSheet.cells.clear()
                             currentSheet.cells.putAll(next)
                             stateTick++
