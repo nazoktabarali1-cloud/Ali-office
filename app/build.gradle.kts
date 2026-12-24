@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.office.suite"
-        minSdk = 26 // الزامی برای Apache POI 5.x و کتابخانه‌های جدیدتر
+        minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
@@ -50,7 +50,6 @@ android {
         buildConfig = true
     }
 
-    // جداکردن APK بر اساس معماری برای کنترل حجم به‌خاطر PDFium و Tesseract
     splits {
         abi {
             isEnable = true
@@ -81,7 +80,6 @@ android {
     }
 }
 
-// جلوگیری از خطای Duplicate class روی کتابخانه‌های XML / StAX در اندروید
 configurations.all {
     exclude(group = "stax", module = "stax-api")
     exclude(group = "xml-apis", module = "xml-apis")
@@ -104,7 +102,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.multidex:multidex:2.0.1")
 
-    // --- ۱) موتور کامل آفیس: Word / Excel / PowerPoint (DOC/DOCX, XLS/XLSX, PPT/PPTX) ---
+    // --- ۱) موتور کامل آفیس: Word / Excel / PowerPoint ---
     implementation("org.apache.poi:poi:5.2.5")
     implementation("org.apache.poi:poi-ooxml:5.2.5")
     implementation("org.apache.poi:poi-scratchpad:5.2.5")
@@ -116,7 +114,7 @@ dependencies {
     implementation("com.itextpdf:html2pdf:5.0.5")
     implementation("io.legere:pdfiumandroid:1.0.29")
 
-    // --- ۳) PdfBox و OCR (پشتیبان و تشخیص متن اسکن) ---
+    // --- ۳) PdfBox و OCR ---
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.7.0")
 
