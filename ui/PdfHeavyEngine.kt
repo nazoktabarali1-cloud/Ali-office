@@ -62,9 +62,6 @@ object PdfHeavyEngine {
     // ۱) رندر سریع بومی با PDFium
     // -------------------------------------------------------------------------
 
-    /**
-     * گرفتن تعداد صفحات فایل PDF با PDFium
-     */
     suspend fun getPageCount(
         context: Context,
         uri: Uri,
@@ -72,20 +69,19 @@ object PdfHeavyEngine {
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val core = PdfiumCore(context)
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                val doc = core.newDocument(pfd, password)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+            pfd.use { fd ->
+                val doc = core.newDocument(fd, password)
                 try {
                     core.getPageCount(doc)
                 } finally {
                     core.closeDocument(doc)
                 }
-            } ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+            }
         }
     }
 
-    /**
-     * رندر یک صفحهٔ مشخص به Bitmap با مقیاس دلخواه (مناسب برای زوم و پیش‌نمایش)
-     */
     suspend fun renderPageToBitmap(
         context: Context,
         uri: Uri,
@@ -95,10 +91,12 @@ object PdfHeavyEngine {
     ): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
             val core = PdfiumCore(context)
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                val doc = core.newDocument(pfd, password)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+            pfd.use { fd ->
+                val doc = core.newDocument(fd, password)
                 try {
-                    val count = core.getPageCount(doc)
+                    val count: Int = core.getPageCount(doc)
                     if (count <= 0) throw IllegalStateException("PDF has no pages")
                     val safePage = pageIndex.coerceIn(0, count - 1)
                     core.openPage(doc, safePage)
@@ -115,13 +113,13 @@ object PdfHeavyEngine {
                         0,
                         width,
                         height,
-                        true // renderAnnot: نمایش حاشیه‌نویسی‌ها و فرم‌ها
+                        true
                     )
                     bitmap
                 } finally {
                     core.closeDocument(doc)
                 }
-            } ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+            }
         }
     }
 
@@ -213,9 +211,6 @@ object PdfHeavyEngine {
         }
     }
 
-    /**
-     * استخراج یک بازه صفحه (۱-مبنا، شامل ابتدا و انتها)
-     */
     suspend fun splitPdfRange(
         context: Context,
         uri: Uri,
@@ -242,9 +237,6 @@ object PdfHeavyEngine {
         }
     }
 
-    /**
-     * چرخش تمام صفحات (مثلاً ۹۰، ۱۸۰ یا ۲۷۰ درجه)
-     */
     suspend fun rotateAllPages(
         context: Context,
         uri: Uri,
@@ -292,7 +284,8 @@ object PdfHeavyEngine {
                     permissions,
                     EncryptionConstants.ENCRYPTION_AES_256
                 )
-                PdfDocument(PdfReader(temp), PdfWriter(outFile, writerProps)).use { /* encrypted copy */ }
+                val pdfDoc = PdfDocument(PdfReader(temp), PdfWriter(outFile, writerProps))
+                pdfDoc.close()
                 outFile
             } finally {
                 temp.delete()
@@ -311,7 +304,8 @@ object PdfHeavyEngine {
             try {
                 val outFile = outputFile(context, outputName)
                 val readerProps = ReaderProperties().setPassword(password.toByteArray(Charsets.UTF_8))
-                PdfDocument(PdfReader(temp, readerProps), PdfWriter(outFile)).use { /* decrypted copy */ }
+                val pdfDoc = PdfDocument(PdfReader(temp, readerProps), PdfWriter(outFile))
+                pdfDoc.close()
                 outFile
             } finally {
                 temp.delete()
