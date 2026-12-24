@@ -68,6 +68,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -rf app/src/main/res/mipmap-anydpi-v26
           python3 -m pip install --quiet pillow
           python3 - << 'EOF'
           import os
