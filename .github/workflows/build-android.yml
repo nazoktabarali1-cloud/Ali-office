@@ -23,7 +23,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK (API 34)
+      - name: Setup Android SDK (API 35)
         shell: bash
         run: |
           set -euo pipefail
@@ -31,14 +31,14 @@ jobs:
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name "sdkmanager" | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Auto-Organize Kotlin Sources
         shell: bash
@@ -206,7 +206,10 @@ jobs:
           set -euo pipefail
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           APKSIGNER="$BUILD_TOOLS/apksigner"
-          INPUT_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          INPUT_APK=$(find app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
+          if [ -z "$INPUT_APK" ]; then
+            INPUT_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
           OUTPUT_APK="app/build/outputs/apk/release/Ali-Office-v1.0.0.apk"
 
           "$APKSIGNER" sign \
