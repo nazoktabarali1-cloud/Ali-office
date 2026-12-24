@@ -1,0 +1,59 @@
+name: Organize Repository Structure
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  organize:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Move Kotlin files to package directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="app/src/main/java/com/office/suite"
+          mkdir -p "$TARGET/ui"
+
+          # Move MainActivity.kt and any other .kt files from root
+          for f in *.kt; do
+            [ -f "$f" ] || continue
+            echo "Moving $f -> $TARGET/$f"
+            git mv -f "$f" "$TARGET/$f"
+          done
+
+          # Move everything inside root ui/ folder
+          if [ -d "ui" ]; then
+            for item in ui/*; do
+              [ -e "$item" ] || continue
+              base=$(basename "$item")
+              echo "Moving $item -> $TARGET/ui/$base"
+              git mv -f "$item" "$TARGET/ui/$base"
+            done
+            rmdir ui 2>/dev/null || true
+          fi
+
+          echo "=== Final Structure ==="
+          find "$TARGET" -type f | sort
+
+      - name: Commit and Push Changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit. Repository is already organized."
+          else
+            git commit -m "Organize Kotlin source files into app/src/main/java/com/office/suite"
+            git push
+          fi
