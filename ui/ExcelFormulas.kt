@@ -3,13 +3,6 @@ package com.office.suite.ui
 import java.util.Locale
 import kotlin.math.*
 
-/**
- * موتور محاسباتی پیشرفته اکسل — قابل فراخوانی از ExcelScreen.kt
- * توابع پشتیبانی‌شده:
- * ریاضی و آماری: SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, PRODUCT, MEDIAN, ROUND, ABS, SQRT, POWER
- * شرطی: IF, SUMIF, COUNTIF
- * متنی: CONCAT, LEN, UPPER, LOWER, TRIM
- */
 object ExcelFormulas {
 
     fun evaluate(
@@ -51,7 +44,7 @@ object ExcelFormulas {
                 }
             }
 
-            // 3) Range functions: SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, PRODUCT, MEDIAN
+            // 3) Range functions
             val rangeMatch = Regex(
                 "^(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA|PRODUCT|MEDIAN)\\(([A-Z]+\\d+:[A-Z]+\\d+)\\)$",
                 RegexOption.IGNORE_CASE
@@ -79,7 +72,7 @@ object ExcelFormulas {
                 return formatNum(result)
             }
 
-            // 4) Single/Two-arg math functions: ROUND, ABS, SQRT, POWER
+            // 4) Math functions: ROUND, ABS, SQRT, POWER
             val mathFnMatch = Regex("^(ROUND|ABS|SQRT|POWER)\\((.+)\\)$", RegexOption.IGNORE_CASE).find(body)
             if (mathFnMatch != null) {
                 val fn = mathFnMatch.groupValues[1].uppercase(Locale.US)
@@ -117,7 +110,7 @@ object ExcelFormulas {
                 }
             }
 
-            // 6) Arithmetic expression with cell references (e.g. =A1+B1*2)
+            // 6) Arithmetic expression with cell references
             val replaced = Regex("[A-Z]+\\d+").replace(upperBody) { m ->
                 val refVal = evaluate(rawMap[m.value].orEmpty(), rawMap, depth + 1)
                 refVal.toDoubleOrNull()?.toString() ?: "0"
@@ -239,50 +232,63 @@ object ExcelFormulas {
     private fun evalArithmetic(expr: String): Double {
         val clean = expr.replace(" ", "")
         if (clean.isEmpty()) return 0.0
-        var pos = -1
-        var ch = 0
-        fun next() { pos++; ch = if (pos < clean.length) clean[pos].code else -1 }
-        fun eat(target: Int): Boolean {
-            while (ch == ' '.code) next()
-            if (ch == target) { next(); return true }
-            return false
-        }
-        fun parseFactor(): Double {
-            if (eat('+'.code)) return parseFactor()
-            if (eat('-'.code)) return -parseFactor()
-            val start = pos
-            return if (eat('('.code)) {
-                val x = parseExpr()
-                eat(')'.code)
-                x
-            } else if ((ch in '0'.code..'9'.code) || ch == '.'.code) {
-                while ((ch in '0'.code..'9'.code) || ch == '.'.code) next()
-                clean.substring(start, pos).toDouble()
-            } else {
-                throw IllegalArgumentException("Bad token")
+        val parser = object {
+            var pos = -1
+            var ch = 0
+
+            fun next() {
+                pos++
+                ch = if (pos < clean.length) clean[pos].code else -1
             }
-        }
-        fun parseTerm(): Double {
-            var x = parseFactor()
-            while (true) {
-                when {
-                    eat('*'.code) -> x *= parseFactor()
-                    eat('/'.code) -> x /= parseFactor()
-                    else -> return x
+
+            fun eat(target: Int): Boolean {
+                while (ch == ' '.code) next()
+                if (ch == target) {
+                    next()
+                    return true
+                }
+                return false
+            }
+
+            fun parseExpr(): Double {
+                var x = parseTerm()
+                while (true) {
+                    when {
+                        eat('+'.code) -> x += parseTerm()
+                        eat('-'.code) -> x -= parseTerm()
+                        else -> return x
+                    }
+                }
+            }
+
+            fun parseTerm(): Double {
+                var x = parseFactor()
+                while (true) {
+                    when {
+                        eat('*'.code) -> x *= parseFactor()
+                        eat('/'.code) -> x /= parseFactor()
+                        else -> return x
+                    }
+                }
+            }
+
+            fun parseFactor(): Double {
+                if (eat('+'.code)) return parseFactor()
+                if (eat('-'.code)) return -parseFactor()
+                val start = pos
+                return if (eat('('.code)) {
+                    val x = parseExpr()
+                    eat(')'.code)
+                    x
+                } else if ((ch in '0'.code..'9'.code) || ch == '.'.code) {
+                    while ((ch in '0'.code..'9'.code) || ch == '.'.code) next()
+                    clean.substring(start, pos).toDouble()
+                } else {
+                    throw IllegalArgumentException("Bad token")
                 }
             }
         }
-        fun parseExpr(): Double {
-            var x = parseTerm()
-            while (true) {
-                when {
-                    eat('+'.code) -> x += parseTerm()
-                    eat('-'.code) -> x -= parseTerm()
-                    else -> return x
-                }
-            }
-        }
-        next()
-        return parseExpr()
+        parser.next()
+        return parser.parseExpr()
     }
 }
