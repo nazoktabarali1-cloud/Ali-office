@@ -64,9 +64,9 @@ fun ExcelScreen(
     var stateTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
-    // Undo / Redo stacks (ArrayList برای جلوگیری از تداخل با androidx.collection)
-    val undoStack = remember { ArrayList>() }
-    val redoStack = remember { ArrayList>() }
+    // Undo / Redo stacks (MutableList با نوع صریح برای جلوگیری از تداخل کامپایلری)
+    val undoStack: MutableList> = remember { mutableListOf() }
+    val redoStack: MutableList> = remember { mutableListOf() }
 
     // Phase 4: Security
     var securityConfig by remember { mutableStateOf(ExcelSecurityConfig()) }
