@@ -40,18 +40,20 @@ import java.util.Locale
 
 private val ExcelAccent = Color(0xFF107C41)
 
+private data class CellSnapshot(val data: Map<String, String>)
+
 private class ExcelHistoryStack {
-    private val items: MutableList> = mutableListOf()
+    private val items = mutableListOf<CellSnapshot>()
 
     fun push(snapshot: Map<String, String>) {
-        items.add(snapshot)
+        items.add(CellSnapshot(snapshot))
         if (items.size > 30) {
             items.removeAt(0)
         }
     }
 
     fun popOrNull(): Map<String, String>? {
-        return if (items.isNotEmpty()) items.removeAt(items.size - 1) else null
+        return if (items.isNotEmpty()) items.removeAt(items.size - 1).data else null
     }
 
     fun clear() {
