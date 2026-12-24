@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.office.suite.AppPalette
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private val ExcelAccent = Color(0xFF107C41)
 
@@ -57,12 +58,13 @@ fun ExcelScreen(
 
     var wbTitle by remember { mutableStateOf(initialWb.title) }
     val sheets = remember { mutableStateListOf<ExcelWorksheet>().apply { addAll(initialWb.sheets) } }
-    var activeSheetIdx by remember { mutableStateOf(0) }
+    var activeSheetIdx by remember { mutableIntStateOf(0) }
     var selectedCell by remember { mutableStateOf("A1") }
     var activeTab by remember { mutableStateOf("Home") }
     var stateTick by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
 
-    // Undo / Redo stacks (snapshots of sheet cells)
+    // Undo / Redo stacks (snapshots of active sheet cells)
     val undoStack = remember { mutableStateListOf>() }
     val redoStack = remember { mutableStateListOf>() }
 
@@ -120,7 +122,7 @@ fun ExcelScreen(
         stateTick++
     }
 
-    // Phase 5: Import CSV / TXT / XLSX
+    // Import XLSX / XLS (Apache POI) or CSV / TXT
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -128,26 +130,50 @@ fun ExcelScreen(
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val lower = uri.toString().lowercase()
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Workbook"
+            val lower = fileName.lowercase(Locale.US)
+            busy = true
             scope.launch {
-                val res = if (lower.endsWith(".xlsx")) {
-                    ExcelPhase5Engine.importXlsxBasic(context, uri)
+                if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
+                    ExcelPoiEngine.importWorkbook(context, uri, fileName)
+                        .onSuccess { importedWb ->
+                            undoStack.clear()
+                            redoStack.clear()
+                            wbTitle = importedWb.title
+                            sheets.clear()
+                            sheets.addAll(importedWb.sheets)
+                            activeSheetIdx = 0
+                            selectedCell = "A1"
+                            stateTick++
+                            Toast.makeText(
+                                context,
+                                if (isRtl) "فایل باز شد (${importedWb.sheets.size} شیت)"
+                                else "Opened ${importedWb.sheets.size} sheets",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .onFailure {
+                            Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
                 } else {
                     ExcelPhase5Engine.importCsvOrText(context, uri)
+                        .onSuccess { importedCells ->
+                            pushUndo()
+                            currentSheet.cells.clear()
+                            currentSheet.cells.putAll(importedCells)
+                            stateTick++
+                            Toast.makeText(
+                                context,
+                                if (isRtl) "وارد شد (${importedCells.size} سلول)"
+                                else "Imported ${importedCells.size} cells",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .onFailure {
+                            Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
                 }
-                res.onSuccess { importedCells ->
-                    pushUndo()
-                    currentSheet.cells.clear()
-                    currentSheet.cells.putAll(importedCells)
-                    stateTick++
-                    Toast.makeText(
-                        context,
-                        if (isRtl) "وارد شد (${importedCells.size} سلول)" else "Imported ${importedCells.size} cells",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }.onFailure {
-                    Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
-                }
+                busy = false
             }
         }
     }
@@ -176,10 +202,15 @@ fun ExcelScreen(
                 singleLine = true,
                 cursorBrush = SolidColor(ExcelAccent),
                 textStyle = TextStyle(color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
             )
             Row {
-                IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.size(32.dp)) {
+                IconButton(
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.size(32.dp)
+                ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = "Import", tint = palette.text, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
@@ -196,6 +227,10 @@ fun ExcelScreen(
                     Icon(Icons.Default.Save, contentDescription = "Snapshot", tint = ExcelAccent, modifier = Modifier.size(18.dp))
                 }
             }
+        }
+
+        if (busy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ExcelAccent)
         }
 
         // Ribbon Tabs
@@ -336,9 +371,53 @@ fun ExcelScreen(
                     }
                 }
                 "Export" -> {
-                    ExcelChip(if (isRtl) "وارد کردن CSV/XLSX" else "Import", false, palette) { importLauncher.launch(arrayOf("*/*")) }
+                    ExcelChip(if (isRtl) "بازکردن XLSX/XLS/CSV" else "Open XLSX/XLS/CSV", false, palette) {
+                        importLauncher.launch(arrayOf("*/*"))
+                    }
+                    ExcelChip(if (isRtl) "ذخیره XLSX (POI)" else "Save XLSX", true, palette) {
+                        busy = true
+                        scope.launch {
+                            ExcelPoiEngine.exportToXlsx(context, currentWorkbook)
+                                .onSuccess { file ->
+                                    Toast.makeText(
+                                        context,
+                                        if (isRtl) "ذخیره شد: ${file.name}" else "Saved: ${file.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    ExcelPhase5Engine.shareFile(
+                                        context,
+                                        file,
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        file.name
+                                    )
+                                }
+                                .onFailure { Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show() }
+                            busy = false
+                        }
+                    }
+                    ExcelChip(if (isRtl) "ذخیره XLS (POI)" else "Save XLS", false, palette) {
+                        busy = true
+                        scope.launch {
+                            ExcelPoiEngine.exportToXls(context, currentWorkbook)
+                                .onSuccess { file ->
+                                    Toast.makeText(
+                                        context,
+                                        if (isRtl) "ذخیره شد: ${file.name}" else "Saved: ${file.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    ExcelPhase5Engine.shareFile(
+                                        context,
+                                        file,
+                                        "application/vnd.ms-excel",
+                                        file.name
+                                    )
+                                }
+                                .onFailure { Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show() }
+                            busy = false
+                        }
+                    }
                     ExcelChip(if (isRtl) "چاپ با تنظیمات" else "Print", false, palette) { showPrintDialog = true }
-                    ExcelChip(if (isRtl) "خروجی CSV/PDF و همگام‌سازی" else "Export & Sync", true, palette) {
+                    ExcelChip(if (isRtl) "خروجی CSV/PDF و همگام‌سازی" else "CSV/PDF & Sync", false, palette) {
                         showPhase5Dialog = true
                     }
                 }
@@ -389,12 +468,18 @@ fun ExcelScreen(
             item {
                 Row {
                     Box(
-                        modifier = Modifier.size(width = 44.dp, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
+                        modifier = Modifier
+                            .size(width = 44.dp, height = rowHeight)
+                            .background(palette.surface)
+                            .border(0.5.dp, palette.border),
                         contentAlignment = Alignment.Center
                     ) { Text("#", color = palette.textMuted, fontSize = 11.sp) }
                     cols.forEach { col ->
                         Box(
-                            modifier = Modifier.size(width = colWidth, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
+                            modifier = Modifier
+                                .size(width = colWidth, height = rowHeight)
+                                .background(palette.surface)
+                                .border(0.5.dp, palette.border),
                             contentAlignment = Alignment.Center
                         ) { Text(col.toString(), color = palette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
@@ -404,7 +489,10 @@ fun ExcelScreen(
             items(rows) { r ->
                 Row {
                     Box(
-                        modifier = Modifier.size(width = 44.dp, height = rowHeight).background(palette.surface).border(0.5.dp, palette.border),
+                        modifier = Modifier
+                            .size(width = 44.dp, height = rowHeight)
+                            .background(palette.surface)
+                            .border(0.5.dp, palette.border),
                         contentAlignment = Alignment.Center
                     ) { Text(r.toString(), color = palette.textMuted, fontSize = 11.sp) }
 
@@ -557,7 +645,9 @@ fun ExcelScreen(
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = palette.surface,
-                                modifier = Modifier.fillMaxWidth().border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(s.label, color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
