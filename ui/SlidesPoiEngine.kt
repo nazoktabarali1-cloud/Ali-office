@@ -9,6 +9,7 @@ import org.apache.poi.hslf.usermodel.HSLFTextShape
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xslf.usermodel.XSLFTextShape
 import org.openxmlformats.schemas.drawingml.x2006.main.CTSRgbColor
+import org.openxmlformats.schemas.presentationml.x2006.main.CTShape
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -16,7 +17,7 @@ import java.util.Locale
 object SlidesPoiEngine {
 
     /**
-     * خواندن واقعی فایل‌های .pptx و .ppt با Apache POI
+     * خواندن واقعی فایل‌های .pptx و .ppt با Apache POI (بدون وابستگی به java.awt)
      */
     suspend fun importPresentation(
         context: Context,
@@ -33,12 +34,6 @@ object SlidesPoiEngine {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 if (isLegacyPpt) {
                     HSLFSlideShow(stream).use { ppt ->
-                        val size = ppt.pageSize
-                        if (size != null && size.height > 0) {
-                            val ratio = size.width.toFloat() / size.height.toFloat()
-                            detectedAspect = if (ratio < 1.55f) SlideAspect.STANDARD_4_3 else SlideAspect.WIDE_16_9
-                        }
-
                         ppt.slides.forEachIndexed { idx, slide ->
                             val texts = mutableListOf<String>()
                             var isBold = false
@@ -84,9 +79,10 @@ object SlidesPoiEngine {
                     }
                 } else {
                     XMLSlideShow(stream).use { pptx ->
-                        val size = pptx.pageSize
-                        if (size != null && size.height > 0) {
-                            val ratio = size.width.toFloat() / size.height.toFloat()
+                        // خواندن مستقیم نسبت تصویر از XML بدون نیاز به java.awt.Dimension
+                        val sz = pptx.ctPresentation.sldSz
+                        if (sz != null && sz.cy > 0) {
+                            val ratio = sz.cx.toFloat() / sz.cy.toFloat()
                             detectedAspect = if (ratio < 1.55f) SlideAspect.STANDARD_4_3 else SlideAspect.WIDE_16_9
                         }
 
@@ -116,9 +112,9 @@ object SlidesPoiEngine {
                                 }
                             }
 
-                            // استخراج یادداشت‌های سخنران در صورت وجود
                             val speakerNotes = runCatching {
                                 slide.notes?.textParagraphs
+                                    ?.flatten()
                                     ?.joinToString("\n") { p -> p.text.orEmpty().trim() }
                                     ?.trim()
                                     .orEmpty()
@@ -173,7 +169,6 @@ object SlidesPoiEngine {
         runCatching {
             val pptx = XMLSlideShow()
 
-            // تنظیم ابعاد استاندارد صفحه (EMU: 1 pt = 12700 EMU)
             val widthPt = if (presentation.aspect == SlideAspect.WIDE_16_9) 960L else 720L
             val heightPt = 540L
             pptx.ctPresentation.sldSz?.apply {
@@ -185,7 +180,6 @@ object SlidesPoiEngine {
                 val slide = pptx.createSlide()
                 val theme = SlidesPhase1Engine.themeById(s.themeId)
 
-                // رنگ پس‌زمینه اسلاید بدون استفاده از java.awt.Color (سازگار با اندروید)
                 val bgColorVal = s.customBgHex ?: theme.bgColor.value.toLong()
                 val bgHex = colorLongToRgbHex(bgColorVal)
                 runCatching {
@@ -196,7 +190,6 @@ object SlidesPoiEngine {
                     }
                 }
 
-                // جعبه عنوان اسلاید
                 val titleBox = slide.createTextBox()
                 setShapeBoundsPt(titleBox, 48.0, 44.0, (widthPt - 96).toDouble(), 90.0)
                 val titlePara = titleBox.textParagraphs.firstOrNull() ?: titleBox.addNewTextParagraph()
@@ -206,7 +199,6 @@ object SlidesPoiEngine {
                 titleRun.isBold = true
                 titleRun.fontSize = 28.0
 
-                // جعبه متن بدنه اسلاید
                 val bodyBox = slide.createTextBox()
                 setShapeBoundsPt(bodyBox, 48.0, 150.0, (widthPt - 96).toDouble(), 310.0)
                 s.body.split("\n").forEachIndexed { lineIdx, line ->
@@ -224,7 +216,6 @@ object SlidesPoiEngine {
                     r.fontSize = s.fontSizeSp.coerceIn(10, 36).toDouble()
                 }
 
-                // شماره اسلاید در پابرگ
                 if (s.showSlideNumber) {
                     val numBox = slide.createTextBox()
                     setShapeBoundsPt(numBox, (widthPt / 2 - 40).toDouble(), (heightPt - 44).toDouble(), 80.0, 28.0)
@@ -234,7 +225,6 @@ object SlidesPoiEngine {
                     nr.fontSize = 11.0
                 }
 
-                // یادداشت‌های سخنران
                 if (s.speakerNotes.isNotBlank()) {
                     runCatching {
                         val notesSlide = pptx.getNotesSlide(slide)
@@ -251,9 +241,6 @@ object SlidesPoiEngine {
         }
     }
 
-    /**
-     * تنظیم موقعیت و اندازه شکل با مقادیر EMU بدون وابستگی به java.awt.geom.Rectangle2D
-     */
     private fun setShapeBoundsPt(
         shape: XSLFTextShape,
         xPt: Double,
@@ -261,7 +248,9 @@ object SlidesPoiEngine {
         wPt: Double,
         hPt: Double
     ) {
-        val xfrm = shape.xmlObject.spPr.xfrm ?: shape.xmlObject.spPr.addNewXfrm()
+        val ctShape = shape.xmlObject as? CTShape ?: return
+        val spPr = ctShape.spPr ?: ctShape.addNewSpPr()
+        val xfrm = spPr.xfrm ?: spPr.addNewXfrm()
         val off = xfrm.off ?: xfrm.addNewOff()
         val ext = xfrm.ext ?: xfrm.addNewExt()
         off.x = (xPt * 12700.0).toLong()
