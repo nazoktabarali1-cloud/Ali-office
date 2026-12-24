@@ -1,82 +1,44 @@
-import java.io.FileInputStream
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-}
-
-val keystoreProps = Properties()
-val keystorePropsFile = rootProject.file("keystore.properties")
-if (keystorePropsFile.exists()) {
-    keystoreProps.load(FileInputStream(keystorePropsFile))
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.office.suite"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.office.suite"
-        minSdk = 24
-        targetSdk = 34
+        minSdk = 26 // الزامی برای Apache POI 5.x و کتابخانه‌های جدیدتر
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
 
-        vectorDrawables {
-            useSupportLibrary = true
-        }
-    }
+        multiDexEnabled = true
 
-    signingConfigs {
-        create("release") {
-            val storePath = System.getenv("KEYSTORE_PATH")
-                ?: keystoreProps.getProperty("storeFile")
-                ?: "release.jks"
-            val storeFileObj = file(storePath)
-
-            if (storeFileObj.exists()) {
-                storeFile = storeFileObj
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                    ?: keystoreProps.getProperty("storePassword")
-                    ?: "android123"
-                keyAlias = System.getenv("KEY_ALIAS")
-                    ?: keystoreProps.getProperty("keyAlias")
-                    ?: "alioffice"
-                keyPassword = System.getenv("KEY_PASSWORD")
-                    ?: keystoreProps.getProperty("keyPassword")
-                    ?: "android123"
-            }
-
-            // فعال‌سازی هر سه نسخه امضای APK
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            isShrinkResources = false
-            val releaseSign = signingConfigs.getByName("release")
-            if (releaseSign.storeFile?.exists() == true) {
-                signingConfig = releaseSign
-            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
         debug {
-            applicationIdSuffix = ".debug"
-            isDebuggable = true
+            isMinifyEnabled = false
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -85,42 +47,86 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
+    // جداکردن APK بر اساس معماری برای کنترل حجم به‌خاطر PDFium و Tesseract
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
     }
 
     packaging {
         resources {
             excludes += setOf(
-                "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE",
-                "META-INF/NOTICE"
+                "META-INF/LICENSE.txt",
+                "META-INF/LICENSE.md",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/NOTICE.md",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/BCKEY.DSA",
+                "META-INF/BCKEY.SF",
+                "META-INF/*.kotlin_module",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
     }
 }
 
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
-    implementation("androidx.activity:activity-compose:1.9.1")
+// جلوگیری از خطای Duplicate class روی کتابخانه‌های XML / StAX در اندروید
+configurations.all {
+    exclude(group = "stax", module = "stax-api")
+    exclude(group = "xml-apis", module = "xml-apis")
+    exclude(group = "org.apache.xmlgraphics", module = "batik-all")
+}
 
-    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+
+    // --- Jetpack Compose & Material 3 ---
+    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+    implementation(composeBom)
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.compose.foundation:foundation")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.multidex:multidex:2.0.1")
 
-    // موتور واقعی پردازش، جستجو، رمزگذاری و فرم‌های PDF
+    // --- ۱) موتور کامل آفیس: Word / Excel / PowerPoint (DOC/DOCX, XLS/XLSX, PPT/PPTX) ---
+    implementation("org.apache.poi:poi:5.2.5")
+    implementation("org.apache.poi:poi-ooxml:5.2.5")
+    implementation("org.apache.poi:poi-scratchpad:5.2.5")
+    implementation("com.fasterxml:aalto-xml:1.3.3")
+
+    // --- ۲) موتور سنگین PDF: iText 8 + pdfHTML + AES-256 + PDFium ---
+    implementation("com.itextpdf:itext-core:8.0.5")
+    implementation("com.itextpdf:bouncy-castle-adapter:8.0.5")
+    implementation("com.itextpdf:html2pdf:5.0.5")
+    implementation("io.legere:pdfiumandroid:1.0.29")
+
+    // --- ۳) PdfBox و OCR (پشتیبان و تشخیص متن اسکن) ---
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-
-    // موتور OCR آفلاین برای استخراج متن فارسی و انگلیسی
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.7.0")
 
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // --- ۴) تبدیل Markdown و جداول GFM ---
+    implementation("org.commonmark:commonmark:0.22.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.22.0")
+
+    // --- ۵) نمودارها، تصاویر، CSV استاندارد و فشرده‌سازی رمزدار ---
+    implementation("com.github.PhilJay:MPAndroidChart:v3.1.0")
+    implementation("io.coil-kt:coil-compose:2.6.0")
+    implementation("com.opencsv:opencsv:5.9")
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
 }
