@@ -1,13 +1,18 @@
 package com.office.suite.ui
 
+import android.content.Intent
 import android.widget.Toast
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,39 +28,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.office.suite.AppPalette
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
+import kotlinx.coroutines.launch
 
 private val SlidesAccent = Color(0xFFC43E1C)
-
-private data class SlideItem(
-    val id: Long = System.nanoTime(),
-    val title: String,
-    val body: String,
-    val body2: String = "",
-    val layout: String = "content", // title | content | twocol | blank
-    val notes: String = "",
-    val bgHex: String = "#FFFFFF",
-    val textHex: String = "#111827",
-    val transition: String = "fade" // none | fade | slide
-)
-
-private fun parseHexColor(hex: String, fallback: Color): Color {
-    return try {
-        Color(android.graphics.Color.parseColor(hex))
-    } catch (_: Exception) {
-        fallback
-    }
-}
 
 @Composable
 fun SlidesScreen(
@@ -63,112 +46,106 @@ fun SlidesScreen(
     isRtl: Boolean
 ) {
     val context = LocalContext.current
-    var deckTitle by remember { mutableStateOf(if (isRtl) "ارائه۱" else "Presentation1") }
-    var activeRibbonTab by remember { mutableStateOf("Home") }
-    var showNotes by remember { mutableStateOf(true) }
-    var isPresenting by remember { mutableStateOf(false) }
-    var presentIndex by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
 
-    val slides = remember {
-        mutableStateListOf(
-            SlideItem(
-                title = if (isRtl) "عنوان ارائه" else "Presentation Title",
-                body = if (isRtl) "زیرعنوان یا نام ارائه‌دهنده" else "Subtitle or presenter name",
-                layout = "title",
-                notes = if (isRtl) "خوش‌آمدگویی و معرفی موضوع..." else "Welcome remarks...",
-                bgHex = "#FFFFFF",
-                textHex = "#111827",
-                transition = "fade"
-            ),
-            SlideItem(
-                title = if (isRtl) "فهرست مطالب" else "Agenda",
-                body = if (isRtl) "• معرفی و اهداف\n• شاخص‌های کلیدی\n• جمع‌بندی و گام بعدی"
-                else "• Overview & Goals\n• Key Metrics\n• Next Steps",
-                layout = "content",
-                bgHex = "#F8FAFC",
-                textHex = "#111827",
-                transition = "slide"
+    // Phase 1: Presentation state + Auto-save restore
+    val initialPres = remember {
+        SlidesPhase1Engine.loadAutoSaved(context) ?: ProPresentation(
+            title = if (isRtl) "ارائه جدید" else "New Presentation",
+            aspect = SlideAspect.WIDE_16_9,
+            slides = listOf(
+                ProSlide(
+                    title = if (isRtl) "عنوان ارائه" else "Presentation Title",
+                    body = if (isRtl) "زیرعنوان یا نام ارائه‌دهنده" else "Subtitle or Presenter Name",
+                    layout = SlideLayoutType.TITLE,
+                    themeId = "amoled"
+                )
             )
         )
     }
 
+    var presTitle by remember { mutableStateOf(initialPres.title) }
+    var aspect by remember { mutableStateOf(initialPres.aspect) }
+    val slides = remember { mutableStateListOf<ProSlide>().apply { addAll(initialPres.slides) } }
     var activeIndex by remember { mutableStateOf(0) }
-    val safeIndex = activeIndex.coerceIn(0, slides.lastIndex)
-    val currentSlide = slides[safeIndex]
+    var activeRibbonTab by remember { mutableStateOf("Home") }
 
-    fun updateCurrent(transform: (SlideItem) -> SlideItem) {
+    // Phase 2: Floating objects per slide
+    val slideObjectsMap = remember { mutableStateMapOf<Long, MutableList<SlideObject>>() }
+    var selectedObjectId by remember { mutableStateOf<Long?>(null) }
+
+    // Phase 3: Comments
+    val comments = remember { mutableStateListOf<SlideComment>() }
+
+    // Phase 4: Animations & Security
+    val animationsMap = remember { mutableStateMapOf<Long, SlideAnimationConfig>() }
+    var securityConfig by remember { mutableStateOf(PresentationSecurityConfig()) }
+
+    // Dialog states
+    var showInsertDialog by remember { mutableStateOf(false) }
+    var showSlideshow by remember { mutableStateOf(false) }
+    var showNotesDialog by remember { mutableStateOf(false) }
+    var showCommentsDialog by remember { mutableStateOf(false) }
+    var showAnimDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
+    var showSecurityDialog by remember { mutableStateOf(false) }
+    var showPhase5Dialog by remember { mutableStateOf(false) }
+    var showVersionsDialog by remember { mutableStateOf(false) }
+    var showHeaderFooterDialog by remember { mutableStateOf(false) }
+
+    val safeIndex = activeIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
+    val currentSlide = slides[safeIndex]
+    val currentTheme = SlidesPhase1Engine.themeById(currentSlide.themeId)
+    val currentObjects = slideObjectsMap.getOrPut(currentSlide.id) { mutableStateListOf() }
+    val currentPresentation = remember(presTitle, aspect, slides.toList()) {
+        ProPresentation(title = presTitle, aspect = aspect, slides = slides.toList())
+    }
+
+    // Phase 1: Auto-save on any change
+    LaunchedEffect(presTitle, aspect, slides.toList()) {
+        SlidesPhase1Engine.autoSave(context, currentPresentation)
+    }
+
+    fun updateCurrentSlide(transform: (ProSlide) -> ProSlide) {
+        if (securityConfig.readOnlyLock) {
+            Toast.makeText(
+                context,
+                if (isRtl) "ارائه در حالت فقط‌خواندنی قفل است" else "Presentation is read-only",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         slides[safeIndex] = transform(slides[safeIndex])
     }
 
-    fun addSlide() {
-        val nextNum = slides.size + 1
-        slides.add(
-            SlideItem(
-                title = if (isRtl) "اسلاید $nextNum" else "Slide $nextNum",
-                body = if (isRtl) "• نکته جدید" else "• New point",
-                layout = "content",
-                bgHex = currentSlide.bgHex,
-                textHex = currentSlide.textHex,
-                transition = currentSlide.transition
-            )
-        )
-        activeIndex = slides.lastIndex
-    }
-
-    fun duplicateSlide() {
-        val copy = currentSlide.copy(id = System.nanoTime())
-        slides.add(safeIndex + 1, copy)
-        activeIndex = safeIndex + 1
-    }
-
-    fun deleteSlide() {
-        if (slides.size <= 1) return
-        slides.removeAt(safeIndex)
-        activeIndex = (safeIndex - 1).coerceAtLeast(0)
-    }
-
-    fun moveSlide(delta: Int) {
-        val target = safeIndex + delta
-        if (target !in slides.indices) return
-        val temp = slides[safeIndex]
-        slides[safeIndex] = slides[target]
-        slides[target] = temp
-        activeIndex = target
-    }
-
-    fun applyTheme(bgHex: String, textHex: String) {
-        for (i in slides.indices) {
-            slides[i] = slides[i].copy(bgHex = bgHex, textHex = textHex)
-        }
-    }
-
-    fun saveDeckJson() {
-        try {
-            val arr = JSONArray()
-            slides.forEach { s ->
-                arr.put(
-                    JSONObject().apply {
-                        put("title", s.title)
-                        put("body", s.body)
-                        put("body2", s.body2)
-                        put("layout", s.layout)
-                        put("notes", s.notes)
-                        put("bgHex", s.bgHex)
-                        put("textHex", s.textHex)
-                        put("transition", s.transition)
-                    }
-                )
+    // Phase 5: Import PPTX / ODP
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val safeName = deckTitle.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").ifBlank { "Presentation1" }
-            val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "$safeName.json")
-            file.writeText(arr.toString(2))
-            Toast.makeText(
-                context,
-                if (isRtl) "ذخیره شد: ${file.name}" else "Saved: ${file.name}",
-                Toast.LENGTH_SHORT
-            ).show()
-        } catch (e: Exception) {
-            Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
+            scope.launch {
+                SlidesPhase5Engine.importPresentation(context, uri, fileName)
+                    .onSuccess { imported ->
+                        presTitle = imported.title
+                        aspect = imported.aspect
+                        slides.clear()
+                        slides.addAll(imported.slides)
+                        activeIndex = 0
+                        Toast.makeText(
+                            context,
+                            if (isRtl) "فایل باز شد: ${imported.slides.size} اسلاید"
+                            else "Imported ${imported.slides.size} slides",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .onFailure {
+                        Toast.makeText(context, "Error: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+            }
         }
     }
 
@@ -188,59 +165,59 @@ fun SlidesScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             BasicTextField(
-                value = deckTitle,
-                onValueChange = { deckTitle = it },
+                value = presTitle,
+                onValueChange = { if (!securityConfig.readOnlyLock) presTitle = it },
                 singleLine = true,
-                textStyle = TextStyle(
-                    color = palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
                 cursorBrush = SolidColor(SlidesAccent),
+                textStyle = TextStyle(color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 6.dp)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = {
-                        presentIndex = 0
-                        isPresenting = true
-                    },
-                    modifier = Modifier.size(34.dp)
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Present",
-                        tint = SlidesAccent,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(Icons.Default.FolderOpen, contentDescription = "Open PPTX/ODP", tint = palette.text, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = { saveDeckJson() }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Default.Save,
-                        contentDescription = "Save",
-                        tint = SlidesAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
+                IconButton(
+                    onClick = {
+                        SlidesPhase1Engine.saveVersionSnapshot(
+                            context,
+                            currentPresentation,
+                            if (isRtl) "نسخه دستی (${slides.size} اسلاید)" else "Snapshot (${slides.size} slides)"
+                        )
+                        Toast.makeText(context, if (isRtl) "نسخه ذخیره شد" else "Version saved", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = "Save Snapshot", tint = palette.text, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { showSlideshow = true },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Slideshow", tint = SlidesAccent, modifier = Modifier.size(22.dp))
                 }
             }
         }
 
         // Ribbon Tabs
-        val tabs = listOf("Home", "Insert", "Design", "Transitions", "Slide Show")
+        val tabs = listOf("Home", "Insert", "Design", "Animate", "Review", "Export")
         val tabsFa = mapOf(
             "Home" to "خانه",
             "Insert" to "درج",
             "Design" to "طراحی",
-            "Transitions" to "ترنزیشن",
-            "Slide Show" to "نمایش"
+            "Animate" to "انیمیشن",
+            "Review" to "بازبینی",
+            "Export" to "خروجی"
         )
         ScrollableTabRow(
             selectedTabIndex = tabs.indexOf(activeRibbonTab).coerceAtLeast(0),
             containerColor = palette.surface,
             contentColor = SlidesAccent,
-            edgePadding = 6.dp
+            edgePadding = 4.dp
         ) {
             tabs.forEach { tab ->
                 val selected = activeRibbonTab == tab
@@ -250,7 +227,7 @@ fun SlidesScreen(
                     text = {
                         Text(
                             text = if (isRtl) tabsFa[tab] ?: tab else tab,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) SlidesAccent else palette.textMuted
                         )
@@ -259,439 +236,418 @@ fun SlidesScreen(
             }
         }
 
-        // Ribbon Toolbar
+        // Ribbon Content
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.card)
                 .border(1.dp, palette.border)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             when (activeRibbonTab) {
                 "Home" -> {
-                    SlidesActionChip(if (isRtl) "اسلاید جدید +" else "New Slide +", palette) { addSlide() }
-                    SlidesActionChip(if (isRtl) "کپی" else "Duplicate", palette) { duplicateSlide() }
-                    SlidesActionChip(if (isRtl) "حذف" else "Delete", palette) { deleteSlide() }
-                    VerticalDivider(modifier = Modifier.height(22.dp), color = palette.border)
-                    SlidesActionChip(if (isRtl) "↑ قبل" else "↑ Up", palette) { moveSlide(-1) }
-                    SlidesActionChip(if (isRtl) "↓ بعد" else "↓ Down", palette) { moveSlide(1) }
-                    VerticalDivider(modifier = Modifier.height(22.dp), color = palette.border)
-                    SlidesToggleChip(if (isRtl) "یادداشت" else "Notes", showNotes, palette) { showNotes = !showNotes }
-                }
-
-                "Insert" -> {
-                    SlidesActionChip(if (isRtl) "عنوان" else "Title", palette) {
-                        updateCurrent { it.copy(layout = "title") }
-                    }
-                    SlidesActionChip(if (isRtl) "عنوان و متن" else "Content", palette) {
-                        updateCurrent { it.copy(layout = "content") }
-                    }
-                    SlidesActionChip(if (isRtl) "دو ستونه" else "Two Col", palette) {
-                        updateCurrent {
-                            it.copy(
-                                layout = "twocol",
-                                body2 = it.body2.ifBlank { if (isRtl) "• ستون دوم" else "• Right column" }
+                    SlideChip(if (isRtl) "+ اسلاید" else "+ Slide", false, palette) {
+                        if (!securityConfig.readOnlyLock) {
+                            slides.add(
+                                safeIndex + 1,
+                                ProSlide(
+                                    title = if (isRtl) "اسلاید جدید" else "New Slide",
+                                    body = if (isRtl) "• نکته اول\n• نکته دوم" else "• Point 1\n• Point 2",
+                                    themeId = currentSlide.themeId
+                                )
                             )
+                            activeIndex = safeIndex + 1
                         }
                     }
-                    SlidesActionChip(if (isRtl) "خالی" else "Blank", palette) {
-                        updateCurrent { it.copy(layout = "blank") }
+                    SlideChip(if (isRtl) "کپی اسلاید" else "Duplicate", false, palette) {
+                        if (!securityConfig.readOnlyLock) {
+                            activeIndex = SlidesPhase1Engine.duplicateSlide(slides, safeIndex)
+                        }
                     }
-                    VerticalDivider(modifier = Modifier.height(22.dp), color = palette.border)
-                    SlidesActionChip(if (isRtl) "• بولت" else "• Bullet", palette) {
-                        updateCurrent { it.copy(body = it.body + "\n• ") }
+                    SlideChip(if (isRtl) "حذف اسلاید" else "Delete", false, palette) {
+                        if (!securityConfig.readOnlyLock && slides.size > 1) {
+                            slides.removeAt(safeIndex)
+                            activeIndex = (safeIndex - 1).coerceAtLeast(0)
+                        }
+                    }
+                    SlideChip("B", currentSlide.isBold, palette) { updateCurrentSlide { it.copy(isBold = !it.isBold) } }
+                    SlideChip("I", currentSlide.isItalic, palette) { updateCurrentSlide { it.copy(isItalic = !it.isItalic) } }
+                    SlideChip("U", currentSlide.isUnderline, palette) { updateCurrentSlide { it.copy(isUnderline = !it.isUnderline) } }
+                    SlideChip("A−", false, palette) { updateCurrentSlide { it.copy(fontSizeSp = (it.fontSizeSp - 2).coerceAtLeast(10)) } }
+                    SlideChip("A+", false, palette) { updateCurrentSlide { it.copy(fontSizeSp = (it.fontSizeSp + 2).coerceAtMost(36)) } }
+                    SlideChip(if (isRtl) "قبلی" else "Move ←", false, palette) {
+                        if (!securityConfig.readOnlyLock && safeIndex > 0) {
+                            activeIndex = SlidesPhase1Engine.moveSlide(slides, safeIndex, safeIndex - 1)
+                        }
+                    }
+                    SlideChip(if (isRtl) "بعدی" else "Move →", false, palette) {
+                        if (!securityConfig.readOnlyLock && safeIndex < slides.lastIndex) {
+                            activeIndex = SlidesPhase1Engine.moveSlide(slides, safeIndex, safeIndex + 1)
+                        }
                     }
                 }
-
+                "Insert" -> {
+                    SlideChip(if (isRtl) "درج عنصر (فاز ۲) +" else "Insert Object +", true, palette) {
+                        showInsertDialog = true
+                    }
+                    SlideChip(if (isRtl) "سربرگ / پابرگ" else "Header / Footer", false, palette) {
+                        showHeaderFooterDialog = true
+                    }
+                    SlideChip(if (isRtl) "شماره اسلاید" else "Slide #", currentSlide.showSlideNumber, palette) {
+                        updateCurrentSlide { it.copy(showSlideNumber = !it.showSlideNumber) }
+                    }
+                }
                 "Design" -> {
-                    SlidesThemeChip(if (isRtl) "سفید" else "Light", Color.White, "#FFFFFF", currentSlide.bgHex) {
-                        applyTheme("#FFFFFF", "#111827")
+                    DefaultSlideThemes.forEach { t ->
+                        SlideChip(if (isRtl) t.nameFa else t.nameEn, currentSlide.themeId == t.id, palette) {
+                            updateCurrentSlide { it.copy(themeId = t.id, customBgHex = null) }
+                        }
                     }
-                    SlidesThemeChip(if (isRtl) "خاکستری" else "Slate", Color(0xFFF1F5F9), "#F1F5F9", currentSlide.bgHex) {
-                        applyTheme("#F1F5F9", "#0F172A")
+                    SlideChip(aspect.label, true, palette) {
+                        aspect = if (aspect == SlideAspect.WIDE_16_9) SlideAspect.STANDARD_4_3 else SlideAspect.WIDE_16_9
                     }
-                    SlidesThemeChip(if (isRtl) "آبی ملایم" else "Ocean", Color(0xFFEFF6FF), "#EFF6FF", currentSlide.bgHex) {
-                        applyTheme("#EFF6FF", "#1E3A8A")
-                    }
-                    SlidesThemeChip(if (isRtl) "گرم" else "Warm", Color(0xFFFEF3C7), "#FEF3C7", currentSlide.bgHex) {
-                        applyTheme("#FEF3C7", "#78350F")
-                    }
-                    SlidesThemeChip(if (isRtl) "تاریک" else "Dark", Color(0xFF1E293B), "#1E293B", currentSlide.bgHex) {
-                        applyTheme("#1E293B", "#F8FAFC")
-                    }
-                    SlidesThemeChip(if (isRtl) "مشکی" else "AMOLED", Color(0xFF000000), "#000000", currentSlide.bgHex) {
-                        applyTheme("#000000", "#FFFFFF")
+                    SlideChip(if (isRtl) "قالب‌ها" else "Templates", false, palette) {
+                        showTemplatesDialog = true
                     }
                 }
-
-                "Transitions" -> {
-                    SlidesToggleChip(if (isRtl) "بدون افکت" else "None", currentSlide.transition == "none", palette) {
-                        updateCurrent { it.copy(transition = "none") }
+                "Animate" -> {
+                    SlideChip(if (isRtl) "انیمیشن و انتقال" else "Animations", true, palette) {
+                        showAnimDialog = true
                     }
-                    SlidesToggleChip("Fade", currentSlide.transition == "fade", palette) {
-                        updateCurrent { it.copy(transition = "fade") }
-                    }
-                    SlidesToggleChip("Slide", currentSlide.transition == "slide", palette) {
-                        updateCurrent { it.copy(transition = "slide") }
+                    SlideChip(if (isRtl) "پخش ارائه" else "Slideshow", false, palette) {
+                        showSlideshow = true
                     }
                 }
-
-                "Slide Show" -> {
-                    SlidesActionChip(if (isRtl) "▶ از ابتدا" else "▶ From Start", palette) {
-                        presentIndex = 0
-                        isPresenting = true
+                "Review" -> {
+                    SlideChip(if (isRtl) "یادداشت سخنران" else "Speaker Notes", currentSlide.speakerNotes.isNotBlank(), palette) {
+                        showNotesDialog = true
                     }
-                    SlidesActionChip(if (isRtl) "⏯ از همین اسلاید" else "⏯ From Current", palette) {
-                        presentIndex = safeIndex
-                        isPresenting = true
+                    SlideChip(if (isRtl) "کامنت و بازبینی" else "Comments", comments.any { it.slideIndex == safeIndex }, palette) {
+                        showCommentsDialog = true
+                    }
+                    SlideChip(if (isRtl) "تاریخچه نسخه‌ها" else "Versions", false, palette) {
+                        showVersionsDialog = true
+                    }
+                    SlideChip(if (isRtl) "امنیت / قفل" else "Security", securityConfig.readOnlyLock || securityConfig.hasPassword, palette) {
+                        showSecurityDialog = true
+                    }
+                }
+                "Export" -> {
+                    SlideChip(if (isRtl) "بازکردن PPTX/ODP" else "Open PPTX/ODP", false, palette) {
+                        importLauncher.launch(arrayOf("*/*"))
+                    }
+                    SlideChip("PDF", false, palette) {
+                        SlidesPhase1Engine.exportPresentationToPdf(context, currentPresentation, isRtl)
+                    }
+                    SlideChip("PNG", false, palette) {
+                        SlidesPhase1Engine.exportSlideAsImage(context, presTitle, currentSlide, safeIndex, slides.size, aspect, true, isRtl)
+                    }
+                    SlideChip("JPG", false, palette) {
+                        SlidesPhase1Engine.exportSlideAsImage(context, presTitle, currentSlide, safeIndex, slides.size, aspect, false, isRtl)
+                    }
+                    SlideChip(if (isRtl) "چاپ جزوه" else "Print", false, palette) {
+                        SlidesPhase3Printer.printHandout(context, currentPresentation, 2)
+                    }
+                    SlideChip(if (isRtl) "MP4 / همگام‌سازی" else "MP4 / Sync", true, palette) {
+                        showPhase5Dialog = true
                     }
                 }
             }
         }
 
-        // Slide Editor Stage (16:9)
-        Column(
+        // Phase 2: Object toolbar when an object is selected
+        if (selectedObjectId != null) {
+            SlideObjectToolbar(
+                objects = currentObjects,
+                selectedId = selectedObjectId,
+                palette = palette,
+                isRtl = isRtl,
+                onDeleteSelected = {
+                    currentObjects.removeAll { it.id == selectedObjectId }
+                    selectedObjectId = null
+                }
+            )
+        }
+
+        // Slide Canvas Preview & Live Editor
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(palette.bg)
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .background(if (palette.isDark) Color(0xFF0A0A0D) else Color(0xFFE5E7EB))
+                .padding(12.dp),
+            contentAlignment = Alignment.Center
         ) {
-            val slideBg = parseHexColor(currentSlide.bgHex, Color.White)
-            val slideFg = parseHexColor(currentSlide.textHex, Color(0xFF111827))
-
-            Column(
+            val bgColor = currentSlide.customBgHex?.let { Color(it) } ?: currentTheme.bgColor
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(aspect.ratio)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(slideBg)
-                    .border(1.5.dp, palette.border, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = if (currentSlide.layout == "title") Arrangement.Center else Arrangement.spacedBy(8.dp)
+                    .background(bgColor)
+                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
             ) {
-                if (currentSlide.layout != "blank") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(currentTheme.accentColor)
+                )
+
+                if (currentSlide.headerText.isNotBlank()) {
+                    Text(
+                        text = currentSlide.headerText,
+                        color = currentTheme.bodyColor.copy(alpha = 0.7f),
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 22.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.Center
+                ) {
                     BasicTextField(
                         value = currentSlide.title,
-                        onValueChange = { v -> updateCurrent { it.copy(title = v) } },
-                        singleLine = true,
-                        cursorBrush = SolidColor(SlidesAccent),
+                        onValueChange = { v -> updateCurrentSlide { it.copy(title = v) } },
+                        readOnly = securityConfig.readOnlyLock,
+                        cursorBrush = SolidColor(currentTheme.accentColor),
                         textStyle = TextStyle(
-                            color = slideFg,
-                            fontSize = if (currentSlide.layout == "title") 22.sp else 18.sp,
+                            color = currentTheme.titleColor,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
-                            textAlign = if (currentSlide.layout == "title") TextAlign.Center else if (isRtl) TextAlign.Right else TextAlign.Left
+                            textAlign = if (isRtl) TextAlign.Right else TextAlign.Left
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    BasicTextField(
+                        value = currentSlide.body,
+                        onValueChange = { v -> updateCurrentSlide { it.copy(body = v) } },
+                        readOnly = securityConfig.readOnlyLock,
+                        cursorBrush = SolidColor(currentTheme.accentColor),
+                        textStyle = TextStyle(
+                            color = currentTheme.bodyColor,
+                            fontSize = currentSlide.fontSizeSp.sp,
+                            fontWeight = if (currentSlide.isBold) FontWeight.Bold else FontWeight.Normal,
+                            fontStyle = if (currentSlide.isItalic) FontStyle.Italic else FontStyle.Normal,
+                            textDecoration = if (currentSlide.isUnderline) TextDecoration.Underline else TextDecoration.None,
+                            lineHeight = (currentSlide.fontSizeSp * currentSlide.lineSpacing).sp,
+                            textAlign = if (isRtl) TextAlign.Right else TextAlign.Left
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                if (currentSlide.layout == "twocol") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        BasicTextField(
-                            value = currentSlide.body,
-                            onValueChange = { v -> updateCurrent { it.copy(body = v) } },
-                            cursorBrush = SolidColor(SlidesAccent),
-                            textStyle = TextStyle(
-                                color = slideFg.copy(alpha = 0.9f),
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .border(0.5.dp, slideFg.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
-                                .padding(6.dp)
-                        )
-                        BasicTextField(
-                            value = currentSlide.body2,
-                            onValueChange = { v -> updateCurrent { it.copy(body2 = v) } },
-                            cursorBrush = SolidColor(SlidesAccent),
-                            textStyle = TextStyle(
-                                color = slideFg.copy(alpha = 0.9f),
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .border(0.5.dp, slideFg.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
-                                .padding(6.dp)
-                        )
-                    }
-                } else {
-                    BasicTextField(
-                        value = currentSlide.body,
-                        onValueChange = { v -> updateCurrent { it.copy(body = v) } },
-                        cursorBrush = SolidColor(SlidesAccent),
-                        textStyle = TextStyle(
-                            color = slideFg.copy(alpha = 0.9f),
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
-                            textAlign = if (currentSlide.layout == "title") TextAlign.Center else if (isRtl) TextAlign.Right else TextAlign.Left
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (currentSlide.layout != "title") Modifier.weight(1f) else Modifier.padding(top = 6.dp))
-                    )
-                }
-
-                // Slide Number Badge
-                Text(
-                    text = "${safeIndex + 1}",
-                    fontSize = 10.sp,
-                    color = slideFg.copy(alpha = 0.5f),
-                    modifier = Modifier.align(Alignment.End)
+                // Phase 2: Draggable floating objects layer
+                SlideObjectCanvasLayer(
+                    objects = currentObjects,
+                    selectedId = selectedObjectId,
+                    onSelect = { selectedObjectId = it },
+                    modifier = Modifier.fillMaxSize()
                 )
-            }
 
-            // Speaker Notes
-            if (showNotes) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.card)
-                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                val footerStr = listOfNotNull(
+                    currentSlide.footerText.takeIf { it.isNotBlank() },
+                    if (currentSlide.showSlideNumber) "${safeIndex + 1} / ${slides.size}" else null
+                ).joinToString("  •  ")
+                if (footerStr.isNotBlank()) {
                     Text(
-                        text = if (isRtl) "یادداشت سخنران" else "Speaker Notes",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textMuted
-                    )
-                    BasicTextField(
-                        value = currentSlide.notes,
-                        onValueChange = { v -> updateCurrent { it.copy(notes = v) } },
-                        cursorBrush = SolidColor(SlidesAccent),
-                        textStyle = TextStyle(
-                            color = palette.text,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp
-                        ),
+                        text = footerStr,
+                        color = currentTheme.bodyColor.copy(alpha = 0.7f),
+                        fontSize = 10.sp,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 54.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
                     )
                 }
             }
         }
 
-        // Thumbnails Strip
-        Row(
+        // Bottom Slide Thumbnails Strip
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.surface)
                 .border(1.dp, palette.border)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            slides.forEachIndexed { idx, slide ->
-                val isSelected = idx == safeIndex
-                val bg = parseHexColor(slide.bgHex, Color.White)
-                val fg = parseHexColor(slide.textHex, Color(0xFF111827))
-
-                Box(
+            itemsIndexed(slides) { idx, s ->
+                val th = SlidesPhase1Engine.themeById(s.themeId)
+                val selected = idx == safeIndex
+                Column(
                     modifier = Modifier
-                        .width(96.dp)
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(bg)
+                        .width(92.dp)
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(s.customBgHex?.let { Color(it) } ?: th.bgColor)
                         .border(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) SlidesAccent else palette.border,
-                            shape = RoundedCornerShape(5.dp)
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) SlidesAccent else palette.border,
+                            shape = RoundedCornerShape(6.dp)
                         )
-                        .clickable { activeIndex = idx }
-                        .padding(6.dp)
+                        .clickable {
+                            activeIndex = idx
+                            selectedObjectId = null
+                        }
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${idx + 1}",
-                        fontSize = 8.sp,
-                        color = fg.copy(alpha = 0.6f),
-                        modifier = Modifier.align(Alignment.TopStart)
+                        text = s.title.ifBlank { "Slide ${idx + 1}" },
+                        color = th.titleColor,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = slide.title.ifBlank { "Untitled" },
+                        text = "${idx + 1}",
+                        color = th.accentColor,
                         fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = fg,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center)
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
-
-            Box(
-                modifier = Modifier
-                    .width(56.dp)
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(palette.card)
-                    .border(1.dp, SlidesAccent, RoundedCornerShape(5.dp))
-                    .clickable { addSlide() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = "Add Slide",
-                    tint = SlidesAccent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        // Status Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.surface)
-                .border(1.dp, palette.border)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (isRtl) "اسلاید ${safeIndex + 1} از ${slides.size}" else "Slide ${safeIndex + 1} of ${slides.size}",
-                fontSize = 11.sp,
-                color = palette.textMuted
-            )
-            Text(
-                text = "${currentSlide.layout}  |  ${currentSlide.transition}",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = SlidesAccent
-            )
         }
     }
 
-    // Full-Screen Slideshow Presentation Dialog
-    if (isPresenting) {
-        Dialog(
-            onDismissRequest = { isPresenting = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            val pIdx = presentIndex.coerceIn(0, slides.lastIndex)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .padding(16.dp)
-            ) {
-                AnimatedContent(
-                    targetState = pIdx,
-                    transitionSpec = {
-                        when (slides[targetState].transition) {
-                            "slide" -> (slideInHorizontally(tween(320)) { it / 2 } + fadeIn(tween(250))) togetherWith
-                                    (slideOutHorizontally(tween(250)) { -it / 2 } + fadeOut(tween(200)))
-                            "fade" -> fadeIn(tween(320)) togetherWith fadeOut(tween(220))
-                            else -> EnterTransition.None togetherWith ExitTransition.None
-                        }
-                    },
-                    label = "slideshow",
-                    modifier = Modifier.align(Alignment.Center)
-                ) { idx ->
-                    val s = slides[idx]
-                    val bg = parseHexColor(s.bgHex, Color.White)
-                    val fg = parseHexColor(s.textHex, Color(0xFF111827))
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(bg)
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = if (s.layout == "title") Alignment.CenterHorizontally else Alignment.Start
-                    ) {
-                        if (s.layout != "blank") {
-                            Text(
-                                text = s.title,
-                                color = fg,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = if (s.layout == "title") TextAlign.Center else TextAlign.Start
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        if (s.layout == "twocol") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+    // Dialogs (Phases 1..5)
+    if (showInsertDialog) {
+        SlideInsertObjectDialog(currentObjects, palette, isRtl) { showInsertDialog = false }
+    }
+    if (showSlideshow) {
+        SlideShowFullScreenDialog(currentPresentation, safeIndex, isRtl) { showSlideshow = false }
+    }
+    if (showNotesDialog) {
+        SlideSpeakerNotesDialog(
+            slideTitle = currentSlide.title,
+            initialNotes = currentSlide.speakerNotes,
+            palette = palette,
+            isRtl = isRtl,
+            onSave = { notes -> updateCurrentSlide { it.copy(speakerNotes = notes) } },
+            onDismiss = { showNotesDialog = false }
+        )
+    }
+    if (showCommentsDialog) {
+        SlideCommentsReviewDialog(safeIndex, comments, palette, isRtl) { showCommentsDialog = false }
+    }
+    if (showAnimDialog) {
+        SlideAnimationDialog(
+            current = animationsMap[currentSlide.id] ?: SlideAnimationConfig(),
+            slideTitle = currentSlide.title,
+            palette = palette,
+            isRtl = isRtl,
+            onApply = { animationsMap[currentSlide.id] = it },
+            onDismiss = { showAnimDialog = false }
+        )
+    }
+    if (showTemplatesDialog) {
+        SlideTemplatesDialog(
+            currentPresentation = currentPresentation,
+            palette = palette,
+            isRtl = isRtl,
+            onApplyTemplate = { tpl ->
+                slides.clear()
+                slides.addAll(tpl.slides.map { it.copy(id = System.nanoTime()) })
+                activeIndex = 0
+            },
+            onDismiss = { showTemplatesDialog = false }
+        )
+    }
+    if (showSecurityDialog) {
+        SlideSecurityDialog(
+            current = securityConfig,
+            palette = palette,
+            isRtl = isRtl,
+            onApply = { securityConfig = it },
+            onDismiss = { showSecurityDialog = false }
+        )
+    }
+    if (showPhase5Dialog) {
+        SlidePhase5ExportSyncDialog(
+            presentation = currentPresentation,
+            palette = palette,
+            isRtl = isRtl,
+            onDismiss = { showPhase5Dialog = false }
+        )
+    }
+    if (showVersionsDialog) {
+        val versions = remember { SlidesPhase1Engine.loadVersions(context) }
+        AlertDialog(
+            onDismissRequest = { showVersionsDialog = false },
+            containerColor = palette.card,
+            title = { Text(if (isRtl) "تاریخچه نسخه‌ها" else "Version History", color = palette.text, fontWeight = FontWeight.Bold) },
+            text = {
+                if (versions.isEmpty()) {
+                    Text(if (isRtl) "هنوز نسخه‌ای ذخیره نشده است." else "No snapshots saved yet.", color = palette.textMuted, fontSize = 12.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(versions) { v ->
+                            Surface(
+                                onClick = {
+                                    SlidesPhase1Engine.fromJson(v.jsonSnapshot)?.let { restored ->
+                                        presTitle = restored.title
+                                        aspect = restored.aspect
+                                        slides.clear()
+                                        slides.addAll(restored.slides)
+                                        activeIndex = 0
+                                    }
+                                    showVersionsDialog = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.surface,
+                                modifier = Modifier.fillMaxWidth().border(1.dp, palette.border, RoundedCornerShape(8.dp))
                             ) {
-                                Text(text = s.body, color = fg.copy(alpha = 0.9f), fontSize = 15.sp, modifier = Modifier.weight(1f))
-                                Text(text = s.body2, color = fg.copy(alpha = 0.9f), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(v.label, color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(v.timestamp, color = palette.textMuted, fontSize = 11.sp)
+                                }
                             }
-                        } else {
-                            Text(
-                                text = s.body,
-                                color = fg.copy(alpha = 0.9f),
-                                fontSize = 15.sp,
-                                lineHeight = 22.sp,
-                                textAlign = if (s.layout == "title") TextAlign.Center else TextAlign.Start
-                            )
                         }
                     }
                 }
-
-                // Controls Bar
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TextButton(
-                        onClick = { if (presentIndex > 0) presentIndex-- },
-                        enabled = presentIndex > 0
-                    ) {
-                        Text(if (isRtl) "قبلی" else "Prev", color = Color.White)
-                    }
-                    Text(
-                        text = "${pIdx + 1} / ${slides.size}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(
-                        onClick = { if (presentIndex < slides.lastIndex) presentIndex++ },
-                        enabled = presentIndex < slides.lastIndex
-                    ) {
-                        Text(if (isRtl) "بعدی" else "Next", color = Color.White)
-                    }
-                    TextButton(onClick = { isPresenting = false }) {
-                        Text(if (isRtl) "خروج" else "Exit", color = Color(0xFFFCA5A5))
-                    }
-                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVersionsDialog = false }) { Text(if (isRtl) "بستن" else "Close", color = palette.textMuted) }
             }
-        }
+        )
+    }
+    if (showHeaderFooterDialog) {
+        var hdr by remember { mutableStateOf(currentSlide.headerText) }
+        var ftr by remember { mutableStateOf(currentSlide.footerText) }
+        AlertDialog(
+            onDismissRequest = { showHeaderFooterDialog = false },
+            containerColor = palette.card,
+            title = { Text(if (isRtl) "سربرگ و پابرگ اسلاید" else "Header & Footer", color = palette.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = hdr, onValueChange = { hdr = it }, label = { Text(if (isRtl) "سربرگ" else "Header") }, singleLine = true)
+                    OutlinedTextField(value = ftr, onValueChange = { ftr = it }, label = { Text(if (isRtl) "پابرگ" else "Footer") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { updateCurrentSlide { it.copy(headerText = hdr, footerText = ftr) }; showHeaderFooterDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = SlidesAccent)
+                ) { Text(if (isRtl) "اعمال" else "Apply") }
+            }
+        )
     }
 }
 
 @Composable
-private fun SlidesToggleChip(
+private fun SlideChip(
     label: String,
     active: Boolean,
     palette: AppPalette,
@@ -700,76 +656,15 @@ private fun SlidesToggleChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
-        color = if (active) SlidesAccent.copy(alpha = if (palette.isDark) 0.38f else 0.16f) else palette.surface,
-        modifier = Modifier.border(
-            1.dp,
-            if (active) SlidesAccent else palette.border,
-            RoundedCornerShape(6.dp)
-        )
+        color = if (active) SlidesAccent.copy(alpha = if (palette.isDark) 0.36f else 0.16f) else palette.card,
+        modifier = Modifier.border(1.dp, if (active) SlidesAccent else palette.border, RoundedCornerShape(6.dp))
     ) {
         Text(
             text = label,
             color = if (active) SlidesAccent else palette.text,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
         )
-    }
-}
-
-@Composable
-private fun SlidesActionChip(
-    label: String,
-    palette: AppPalette,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        color = palette.surface,
-        modifier = Modifier.border(1.dp, palette.border, RoundedCornerShape(6.dp))
-    ) {
-        Text(
-            text = label,
-            color = palette.text,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
-}
-
-@Composable
-private fun SlidesThemeChip(
-    label: String,
-    swatch: Color,
-    hex: String,
-    activeHex: String,
-    onClick: () -> Unit
-) {
-    val active = hex.equals(activeHex, ignoreCase = true)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        color = if (active) SlidesAccent.copy(alpha = 0.22f) else Color.Transparent,
-        modifier = Modifier.border(
-            1.dp,
-            if (active) SlidesAccent else Color.Gray.copy(alpha = 0.4f),
-            RoundedCornerShape(6.dp)
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(swatch)
-                    .border(0.5.dp, Color.Gray, RoundedCornerShape(3.dp))
-            )
-            Text(text = label, fontSize = 11.5.sp, color = Color.Unspecified)
-        }
     }
 }
