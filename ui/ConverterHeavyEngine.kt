@@ -3,6 +3,7 @@ package com.office.suite.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.itextpdf.html2pdf.ConverterProperties
@@ -16,7 +17,6 @@ import com.itextpdf.kernel.pdf.canvas.parser.PdfTextExtractor
 import com.itextpdf.layout.Document
 import com.itextpdf.layout.element.Image
 import com.itextpdf.layout.element.Paragraph
-import io.legere.pdfiumandroid.PdfiumCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.poi.hslf.usermodel.HSLFSlideShow
@@ -43,7 +43,7 @@ import java.util.Locale
  * موتور سنگین تبدیل فایل‌های Ali Office:
  * - Apache POI (Word / Excel / PowerPoint)
  * - iText 8 + pdfHTML (HTML/CSS/Markdown/Office -> PDF)
- * - PDFium (PDF -> High-Res PNG/JPG)
+ * - PdfRenderer بومی اندروید (PDF -> High-Res PNG/JPG)
  * - CommonMark + GFM Tables (Markdown -> HTML/PDF)
  */
 object ConverterHeavyEngine {
@@ -521,32 +521,31 @@ object ConverterHeavyEngine {
         maxPages: Int = 20
     ): Result<List<File>> = withContext(Dispatchers.IO) {
         runCatching {
-            val core = PdfiumCore(context)
             val outputs = mutableListOf<File>()
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                val doc = core.newDocument(pfd)
-                try {
-                    val count = core.getPageCount(doc).coerceAtMost(maxPages)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("Cannot open PDF file")
+            pfd.use { fd ->
+                PdfRenderer(fd).use { renderer ->
+                    val count = renderer.pageCount.coerceAtMost(maxPages)
                     for (i in 0 until count) {
-                        core.openPage(doc, i)
-                        val w = (core.getPageWidthPoint(doc, i) * scale).toInt().coerceIn(200, 3600)
-                        val h = (core.getPageHeightPoint(doc, i) * scale).toInt().coerceIn(200, 3600)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        core.renderPageBitmap(doc, bmp, i, 0, 0, w, h, true)
+                        renderer.openPage(i).use { page ->
+                            val w = (page.width * scale).toInt().coerceIn(200, 3600)
+                            val h = (page.height * scale).toInt().coerceIn(200, 3600)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                        val ext = if (asPng) "png" else "jpg"
-                        val file = outFile(context, "${baseName}_p${i + 1}", ext)
-                        FileOutputStream(file).use { fos ->
-                            val fmt = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-                            bmp.compress(fmt, if (asPng) 100 else 92, fos)
+                            val ext = if (asPng) "png" else "jpg"
+                            val file = outFile(context, "${baseName}_p${i + 1}", ext)
+                            FileOutputStream(file).use { fos ->
+                                val fmt = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                                bmp.compress(fmt, if (asPng) 100 else 92, fos)
+                            }
+                            bmp.recycle()
+                            outputs.add(file)
                         }
-                        bmp.recycle()
-                        outputs.add(file)
                     }
-                } finally {
-                    core.closeDocument(doc)
                 }
-            } ?: throw IllegalStateException("Cannot open PDF file")
+            }
             outputs
         }
     }
