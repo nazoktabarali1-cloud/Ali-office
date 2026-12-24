@@ -3,345 +3,389 @@ package com.office.suite.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import com.googlecode.tesseract.android.TessBaseAPI
-import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
-import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
-import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
-import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
-import com.tom_roush.pdfbox.pdmodel.interactive.form.PDComboBox
-import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
-import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.itextpdf.kernel.colors.DeviceRgb
+import com.itextpdf.kernel.font.PdfFontFactory
+import com.itextpdf.kernel.pdf.EncryptionConstants
+import com.itextpdf.kernel.pdf.PdfDocument
+import com.itextpdf.kernel.pdf.PdfReader
+import com.itextpdf.kernel.pdf.PdfWriter
+import com.itextpdf.kernel.pdf.ReaderProperties
+import com.itextpdf.kernel.pdf.WriterProperties
+import com.itextpdf.kernel.pdf.canvas.PdfCanvas
+import com.itextpdf.kernel.pdf.canvas.parser.PdfTextExtractor
+import com.itextpdf.kernel.utils.PdfMerger
+import com.itextpdf.layout.Document
+import com.itextpdf.layout.element.Paragraph
+import com.itextpdf.layout.properties.TextAlignment
+import io.legere.pdfiumandroid.PdfiumCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.net.URL
 
-data class PdfSearchHit(
-    val pageNumber1Based: Int,
-    val snippet: String
-)
-
-data class PdfOutlineEntry(
+/**
+ * اطلاعات پایه یک فایل PDF
+ */
+data class PdfDocMetadata(
     val title: String,
-    val pageIndex0Based: Int,
-    val level: Int
+    val author: String,
+    val subject: String,
+    val creator: String,
+    val pageCount: Int,
+    val isEncrypted: Boolean
 )
 
-data class PdfAcroFieldInfo(
-    val name: String,
-    val type: String, // text | checkbox | dropdown
-    val value: String,
-    val options: List<String> = emptyList()
-)
-
+/**
+ * موتور سنگین رندر و پردازش PDF با ترکیب:
+ * - PDFium (رندر فوق‌سریع بومی صفحات به Bitmap با کیفیت بالا)
+ * - iText 8 (ادغام، تقسیم، رمزگذاری AES-256، چرخش، واترمارک، استخراج متن و ساخت PDF)
+ */
 object PdfHeavyEngine {
 
-    private fun outputFile(context: Context, name: String, ext: String = "pdf"): File {
-        val safe = name.removeSuffix(".pdf")
-            .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
-            .ifBlank { "document" }
+    private fun outputFile(context: Context, name: String): File {
+        val safe = name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").ifBlank { "document" }
         val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(dir, "$safe.$ext")
+        return File(dir, "$safe.pdf")
+    }
+
+    private fun copyUriToTempFile(context: Context, uri: Uri, tag: String = "in"): File {
+        val temp = File(context.cacheDir, "pdf_tmp_${tag}_${System.currentTimeMillis()}.pdf")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(temp).use { output ->
+                input.copyTo(output)
+            }
+        } ?: throw IllegalStateException("Cannot open PDF stream")
+        return temp
+    }
+
+    // -------------------------------------------------------------------------
+    // ۱) رندر سریع بومی با PDFium
+    // -------------------------------------------------------------------------
+
+    /**
+     * گرفتن تعداد صفحات فایل PDF با PDFium
+     */
+    suspend fun getPageCount(
+        context: Context,
+        uri: Uri,
+        password: String? = null
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val core = PdfiumCore(context)
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val doc = core.newDocument(pfd, password)
+                try {
+                    core.getPageCount(doc)
+                } finally {
+                    core.closeDocument(doc)
+                }
+            } ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+        }
     }
 
     /**
-     * 1) استخراج کل متن واقعی داخل فایل PDF (با پشتیبانی از رمز عبور)
+     * رندر یک صفحهٔ مشخص به Bitmap با مقیاس دلخواه (مناسب برای زوم و پیش‌نمایش)
      */
+    suspend fun renderPageToBitmap(
+        context: Context,
+        uri: Uri,
+        pageIndex: Int,
+        scale: Float = 2.0f,
+        password: String? = null
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        runCatching {
+            val core = PdfiumCore(context)
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val doc = core.newDocument(pfd, password)
+                try {
+                    val count = core.getPageCount(doc)
+                    if (count <= 0) throw IllegalStateException("PDF has no pages")
+                    val safePage = pageIndex.coerceIn(0, count - 1)
+                    core.openPage(doc, safePage)
+
+                    val width = (core.getPageWidthPoint(doc, safePage) * scale).toInt().coerceIn(200, 4096)
+                    val height = (core.getPageHeightPoint(doc, safePage) * scale).toInt().coerceIn(200, 4096)
+
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    core.renderPageBitmap(
+                        doc,
+                        bitmap,
+                        safePage,
+                        0,
+                        0,
+                        width,
+                        height,
+                        true // renderAnnot: نمایش حاشیه‌نویسی‌ها و فرم‌ها
+                    )
+                    bitmap
+                } finally {
+                    core.closeDocument(doc)
+                }
+            } ?: throw IllegalStateException("Cannot open ParcelFileDescriptor")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // ۲) خواندن متادیتا و استخراج متن با iText 8
+    // -------------------------------------------------------------------------
+
+    suspend fun readMetadata(
+        context: Context,
+        uri: Uri,
+        password: String? = null
+    ): Result<PdfDocMetadata> = withContext(Dispatchers.IO) {
+        runCatching {
+            val temp = copyUriToTempFile(context, uri, "meta")
+            try {
+                val props = ReaderProperties().apply {
+                    if (!password.isNullOrEmpty()) setPassword(password.toByteArray(Charsets.UTF_8))
+                }
+                PdfDocument(PdfReader(temp, props)).use { doc ->
+                    val info = doc.documentInfo
+                    PdfDocMetadata(
+                        title = info.title.orEmpty(),
+                        author = info.author.orEmpty(),
+                        subject = info.subject.orEmpty(),
+                        creator = info.creator.orEmpty(),
+                        pageCount = doc.numberOfPages,
+                        isEncrypted = doc.reader.isEncrypted
+                    )
+                }
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
     suspend fun extractAllText(
         context: Context,
         uri: Uri,
-        password: String = ""
+        password: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val doc = if (password.isNotEmpty()) {
-                    PDDocument.load(input, password)
-                } else {
-                    PDDocument.load(input)
+            val temp = copyUriToTempFile(context, uri, "txt")
+            try {
+                val props = ReaderProperties().apply {
+                    if (!password.isNullOrEmpty()) setPassword(password.toByteArray(Charsets.UTF_8))
                 }
-                doc.use {
-                    val stripper = PDFTextStripper().apply { sortByPosition = true }
-                    stripper.getText(it)
+                PdfDocument(PdfReader(temp, props)).use { doc ->
+                    val sb = StringBuilder()
+                    for (i in 1..doc.numberOfPages) {
+                        val pageText = PdfTextExtractor.getTextFromPage(doc.getPage(i))
+                        sb.append("--- Page $i ---\n").append(pageText.trim()).append("\n\n")
+                    }
+                    sb.toString().trim()
                 }
-            } ?: throw IllegalStateException("Cannot open PDF stream")
+            } finally {
+                temp.delete()
+            }
         }
     }
 
-    /**
-     * 2) جستجوی واقعی عبارت داخل متن تمام صفحات PDF
-     */
-    suspend fun searchText(
+    // -------------------------------------------------------------------------
+    // ۳) ادغام، تقسیم و چرخش صفحات با iText 8
+    // -------------------------------------------------------------------------
+
+    suspend fun mergePdfs(
         context: Context,
-        uri: Uri,
-        query: String,
-        password: String = ""
-    ): List<PdfSearchHit> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val hits = mutableListOf<PdfSearchHit>()
+        uris: List<Uri>,
+        outputName: String = "Merged_Document"
+    ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val doc = if (password.isNotEmpty()) PDDocument.load(input, password) else PDDocument.load(input)
-                doc.use {
-                    val stripper = PDFTextStripper().apply { sortByPosition = true }
-                    for (p in 1..it.numberOfPages) {
-                        stripper.startPage = p
-                        stripper.endPage = p
-                        val pageText = stripper.getText(it)
-                        val idx = pageText.indexOf(query, ignoreCase = true)
-                        if (idx >= 0) {
-                            val start = (idx - 25).coerceAtLeast(0)
-                            val end = (idx + query.length + 35).coerceAtMost(pageText.length)
-                            val snippet = pageText.substring(start, end).replace("\n", " ").trim()
-                            hits.add(PdfSearchHit(p, "…$snippet…"))
+            if (uris.size < 2) throw IllegalArgumentException("Select at least 2 PDF files")
+            val outFile = outputFile(context, outputName)
+            val tempFiles = mutableListOf<File>()
+            try {
+                PdfDocument(PdfWriter(outFile)).use { destDoc ->
+                    val merger = PdfMerger(destDoc)
+                    uris.forEachIndexed { idx, uri ->
+                        val temp = copyUriToTempFile(context, uri, "m_$idx")
+                        tempFiles.add(temp)
+                        PdfDocument(PdfReader(temp)).use { srcDoc ->
+                            merger.merge(srcDoc, 1, srcDoc.numberOfPages)
                         }
                     }
                 }
+                outFile
+            } finally {
+                tempFiles.forEach { it.delete() }
             }
         }
-        hits
     }
 
     /**
-     * 3) رمزگذاری واقعی فایل PDF (AES-128) + محدودکردن چاپ، کپی و ویرایش
+     * استخراج یک بازه صفحه (۱-مبنا، شامل ابتدا و انتها)
      */
-    suspend fun encryptPdf(
+    suspend fun splitPdfRange(
         context: Context,
         uri: Uri,
-        baseName: String,
-        userPassword: String,
-        ownerPassword: String,
-        allowPrint: Boolean,
-        allowCopy: Boolean,
-        allowEdit: Boolean
+        fromPage: Int,
+        toPage: Int,
+        outputName: String = "Split_Document"
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                PDDocument.load(input).use { doc ->
-                    val ap = AccessPermission().apply {
-                        setCanPrint(allowPrint)
-                        setCanExtractContent(allowCopy)
-                        setCanModify(allowEdit)
-                        setCanModifyAnnotations(allowEdit)
-                        setCanFillInForm(allowEdit)
+            val temp = copyUriToTempFile(context, uri, "split")
+            try {
+                val outFile = outputFile(context, outputName)
+                PdfDocument(PdfReader(temp)).use { srcDoc ->
+                    val total = srcDoc.numberOfPages
+                    val start = fromPage.coerceIn(1, total)
+                    val end = toPage.coerceIn(start, total)
+                    PdfDocument(PdfWriter(outFile)).use { destDoc ->
+                        srcDoc.copyPagesTo(start, end, destDoc)
                     }
-                    val policy = StandardProtectionPolicy(ownerPassword, userPassword, ap).apply {
-                        encryptionKeyLength = 128
-                        permissions = ap
-                    }
-                    doc.protect(policy)
-                    val out = outputFile(context, "${baseName}_encrypted")
-                    FileOutputStream(out).use { doc.save(it) }
-                    out
                 }
-            } ?: throw IllegalStateException("Cannot open PDF stream")
+                outFile
+            } finally {
+                temp.delete()
+            }
         }
     }
 
     /**
-     * 4) حذف رمز عبور از فایل PDF رمزگذاری‌شده و ذخیره نسخه بدون رمز
+     * چرخش تمام صفحات (مثلاً ۹۰، ۱۸۰ یا ۲۷۰ درجه)
      */
+    suspend fun rotateAllPages(
+        context: Context,
+        uri: Uri,
+        degrees: Int = 90,
+        outputName: String = "Rotated_Document"
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val temp = copyUriToTempFile(context, uri, "rot")
+            try {
+                val outFile = outputFile(context, outputName)
+                PdfDocument(PdfReader(temp), PdfWriter(outFile)).use { doc ->
+                    for (i in 1..doc.numberOfPages) {
+                        val page = doc.getPage(i)
+                        page.rotation = (page.rotation + degrees) % 360
+                    }
+                }
+                outFile
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // ۴) امنیت (AES-256) و حذف رمز عبور با iText 8
+    // -------------------------------------------------------------------------
+
+    suspend fun encryptPdfAes256(
+        context: Context,
+        uri: Uri,
+        userPassword: String,
+        ownerPassword: String = userPassword,
+        allowPrinting: Boolean = true,
+        outputName: String = "Protected_Document"
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (userPassword.isBlank()) throw IllegalArgumentException("Password cannot be empty")
+            val temp = copyUriToTempFile(context, uri, "enc")
+            try {
+                val outFile = outputFile(context, outputName)
+                val permissions = if (allowPrinting) EncryptionConstants.ALLOW_PRINTING else 0
+                val writerProps = WriterProperties().setStandardEncryption(
+                    userPassword.toByteArray(Charsets.UTF_8),
+                    ownerPassword.toByteArray(Charsets.UTF_8),
+                    permissions,
+                    EncryptionConstants.ENCRYPTION_AES_256
+                )
+                PdfDocument(PdfReader(temp), PdfWriter(outFile, writerProps)).use { /* encrypted copy */ }
+                outFile
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
     suspend fun decryptPdf(
         context: Context,
         uri: Uri,
-        baseName: String,
-        currentPassword: String
+        password: String,
+        outputName: String = "Unlocked_Document"
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                PDDocument.load(input, currentPassword).use { doc ->
-                    doc.isAllSecurityToBeRemoved = true
-                    val out = outputFile(context, "${baseName}_unlocked")
-                    FileOutputStream(out).use { doc.save(it) }
-                    out
-                }
-            } ?: throw IllegalStateException("Cannot open PDF stream")
-        }
-    }
-
-    /**
-     * 5) استخراج فهرست مطالب و نشانک‌های داخلی (Bookmarks / Outline)
-     */
-    suspend fun readOutline(
-        context: Context,
-        uri: Uri,
-        password: String = ""
-    ): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<PdfOutlineEntry>()
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val doc = if (password.isNotEmpty()) PDDocument.load(input, password) else PDDocument.load(input)
-                doc.use {
-                    val outline = it.documentCatalog.documentOutline ?: return@use
-                    fun walk(node: PDOutlineItem?, level: Int) {
-                        var cur = node
-                        while (cur != null) {
-                            val pageObj = runCatching { cur.findDestinationPage(it) }.getOrNull()
-                            val pIdx = if (pageObj != null) it.pages.indexOf(pageObj) else 0
-                            result.add(
-                                PdfOutlineEntry(
-                                    title = cur.title ?: "Bookmark",
-                                    pageIndex0Based = pIdx.coerceAtLeast(0),
-                                    level = level
-                                )
-                            )
-                            if (cur.firstChild != null) walk(cur.firstChild, level + 1)
-                            cur = cur.nextSibling
-                        }
-                    }
-                    walk(outline.firstChild, 0)
-                }
-            }
-        }
-        result
-    }
-
-    /**
-     * 6) خواندن فیلدهای فرم استاندارد (AcroForm)
-     */
-    suspend fun readAcroFormFields(
-        context: Context,
-        uri: Uri,
-        password: String = ""
-    ): List<PdfAcroFieldInfo> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<PdfAcroFieldInfo>()
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val doc = if (password.isNotEmpty()) PDDocument.load(input, password) else PDDocument.load(input)
-                doc.use {
-                    val form = it.documentCatalog.acroForm ?: return@use
-                    form.fieldIterator.forEachRemaining { f ->
-                        when (f) {
-                            is PDTextField -> list.add(
-                                PdfAcroFieldInfo(f.fullyQualifiedName, "text", f.value.orEmpty())
-                            )
-                            is PDCheckBox -> list.add(
-                                PdfAcroFieldInfo(f.fullyQualifiedName, "checkbox", f.isChecked.toString())
-                            )
-                            is PDComboBox -> list.add(
-                                PdfAcroFieldInfo(
-                                    f.fullyQualifiedName,
-                                    "dropdown",
-                                    f.value.orEmpty().joinToString(","),
-                                    f.options.orEmpty()
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        list
-    }
-
-    /**
-     * 7) ذخیره مقادیر جدید داخل فیلدهای AcroForm
-     */
-    suspend fun fillAndSaveAcroForm(
-        context: Context,
-        uri: Uri,
-        baseName: String,
-        values: Map<String, String>,
-        password: String = ""
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val doc = if (password.isNotEmpty()) PDDocument.load(input, password) else PDDocument.load(input)
-                doc.use {
-                    val form = it.documentCatalog.acroForm ?: throw IllegalStateException("No AcroForm found")
-                    values.forEach { (name, value) ->
-                        val field = form.getField(name)
-                        when (field) {
-                            is PDTextField -> field.value = value
-                            is PDCheckBox -> if (value.equals("true", true)) field.check() else field.unCheck()
-                            is PDComboBox -> field.setValue(value)
-                        }
-                    }
-                    val out = outputFile(context, "${baseName}_filled")
-                    FileOutputStream(out).use { doc.save(it) }
-                    out
-                }
-            } ?: throw IllegalStateException("Cannot open PDF stream")
-        }
-    }
-
-    /**
-     * 8) تبدیل واقعی PDF به فایل TXT یا HTML
-     */
-    suspend fun exportPdfToTextOrHtml(
-        context: Context,
-        uri: Uri,
-        baseName: String,
-        asHtml: Boolean,
-        password: String = ""
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val text = extractAllText(context, uri, password).getOrThrow()
-            val out = outputFile(context, baseName, if (asHtml) "html" else "txt")
-            if (asHtml) {
-                val safe = text
-                    .replace("&", "&amp;")
-                    .replace("<", "&lt;")
-                    .replace(">", "&gt;")
-                    .replace("\n", "<br/>")
-                out.writeText(
-                    """<!DOCTYPE html><html dir="auto"><head><meta charset="utf-8"><title>$baseName</title></head><body style="font-family:sans-serif;line-height:1.7;padding:24px;">$safe</body></html>"""
-                )
-            } else {
-                out.writeText(text)
-            }
-            out
-        }
-    }
-
-    /**
-     * 9) آماده‌سازی فایل زبان فارسی/انگلیسی برای OCR آفلاین (Tesseract)
-     * یک بار در filesDir/tessdata دانلود می‌شود و بعد از آن کاملاً آفلاین است.
-     */
-    suspend fun ensureTessData(
-        context: Context,
-        lang: String = "fas" // "fas" برای فارسی، "eng" برای انگلیسی
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val tessDir = File(context.filesDir, "tessdata").apply { mkdirs() }
-            val trainedFile = File(tessDir, "$lang.traineddata")
-            if (!trainedFile.exists() || trainedFile.length() < 10_000L) {
-                val url = URL("https://github.com/tesseract-ocr/tessdata_fast/raw/main/$lang.traineddata")
-                url.openStream().use { input ->
-                    FileOutputStream(trainedFile).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-            }
-            context.filesDir
-        }
-    }
-
-    /**
-     * 10) استخراج متن (OCR) فارسی یا فارسی+انگلیسی از یک صفحه تصویری PDF
-     */
-    suspend fun runOcrOnBitmap(
-        context: Context,
-        bitmap: Bitmap,
-        languages: String = "fas+eng"
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val langList = languages.split("+").filter { it.isNotBlank() }
-            langList.forEach { ensureTessData(context, it).getOrThrow() }
-
-            val tess = TessBaseAPI()
-            val ok = tess.init(context.filesDir.absolutePath, languages)
-            if (!ok) {
-                tess.recycle()
-                throw IllegalStateException("Tesseract init failed for $languages")
-            }
+            val temp = copyUriToTempFile(context, uri, "dec")
             try {
-                tess.setImage(bitmap)
-                tess.utF8Text.orEmpty().trim()
+                val outFile = outputFile(context, outputName)
+                val readerProps = ReaderProperties().setPassword(password.toByteArray(Charsets.UTF_8))
+                PdfDocument(PdfReader(temp, readerProps), PdfWriter(outFile)).use { /* decrypted copy */ }
+                outFile
             } finally {
-                tess.recycle()
+                temp.delete()
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // ۵) افزودن واترمارک متنی و ساخت PDF جدید از متن
+    // -------------------------------------------------------------------------
+
+    suspend fun addTextWatermark(
+        context: Context,
+        uri: Uri,
+        watermarkText: String,
+        outputName: String = "Watermarked_Document"
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (watermarkText.isBlank()) throw IllegalArgumentException("Watermark text is empty")
+            val temp = copyUriToTempFile(context, uri, "wm")
+            try {
+                val outFile = outputFile(context, outputName)
+                PdfDocument(PdfReader(temp), PdfWriter(outFile)).use { doc ->
+                    val font = PdfFontFactory.createFont()
+                    val color = DeviceRgb(180, 180, 180)
+                    for (i in 1..doc.numberOfPages) {
+                        val page = doc.getPage(i)
+                        val size = page.pageSize
+                        val canvas = PdfCanvas(page)
+                        canvas.saveState()
+                        canvas.beginText()
+                            .setFontAndSize(font, 42f)
+                            .setFillColor(color)
+                            .setTextMatrix(
+                                0.707f, 0.707f, -0.707f, 0.707f,
+                                size.width * 0.25f,
+                                size.height * 0.35f
+                            )
+                            .showText(watermarkText)
+                            .endText()
+                        canvas.restoreState()
+                    }
+                }
+                outFile
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    suspend fun createPdfFromText(
+        context: Context,
+        title: String,
+        body: String,
+        outputName: String = title
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val outFile = outputFile(context, outputName)
+            PdfDocument(PdfWriter(outFile)).use { pdfDoc ->
+                Document(pdfDoc).use { doc ->
+                    if (title.isNotBlank()) {
+                        doc.add(
+                            Paragraph(title)
+                                .setFontSize(18f)
+                                .setBold()
+                                .setTextAlignment(TextAlignment.CENTER)
+                        )
+                    }
+                    body.split("\n").forEach { line ->
+                        doc.add(Paragraph(line.ifEmpty { " " }).setFontSize(12f))
+                    }
+                }
+            }
+            outFile
         }
     }
 }
