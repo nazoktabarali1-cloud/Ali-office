@@ -80,19 +80,17 @@ fun WordScreen(
     val undoStack = remember { mutableStateListOf<String>() }
     val redoStack = remember { mutableStateListOf<String>() }
 
-    // Formatting states
     var isBold by remember { mutableStateOf(false) }
     var isItalic by remember { mutableStateOf(false) }
     var isUnderline by remember { mutableStateOf(false) }
     var isStrike by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableStateOf(15) }
     var zoomPercent by remember { mutableStateOf(100) }
-    var fontFamilyKey by remember { mutableStateOf("sans") } // sans | serif | mono
-    var textColorKey by remember { mutableStateOf("auto") } // auto | blue | red | green | amber | purple
+    var fontFamilyKey by remember { mutableStateOf("sans") }
+    var textColorKey by remember { mutableStateOf("auto") }
     var lineHeightMultiplier by remember { mutableStateOf(1.65f) }
     var textAlign by remember { mutableStateOf(if (isRtl) TextAlign.Right else TextAlign.Left) }
 
-    // Layout & Page states
     var paperMode by remember { mutableStateOf(if (palette.isDark) "dark" else "white") }
     var marginDp by remember { mutableStateOf(18) }
     var showRuler by remember { mutableStateOf(true) }
@@ -106,7 +104,6 @@ fun WordScreen(
     var footerText by remember { mutableStateOf(prefs.getString("ftr_text", "Ali Office") ?: "Ali Office") }
     var watermarkText by remember { mutableStateOf(prefs.getString("watermark", "") ?: "") }
 
-    // References & Review states
     val footnotes = remember {
         mutableStateListOf<String>().apply {
             val raw = prefs.getString("footnotes", "[]") ?: "[]"
@@ -129,7 +126,6 @@ fun WordScreen(
         }
     }
 
-    // Dialog states
     var showFindDialog by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
@@ -142,7 +138,6 @@ fun WordScreen(
     var watermarkDraft by remember { mutableStateOf(watermarkText) }
     var showStatsDialog by remember { mutableStateOf(false) }
 
-    // Auto-save to SharedPreferences
     LaunchedEffect(
         docTitle, docText, headerText, footerText,
         showHeader, showFooter, watermarkText, footnotes.size, comments.size
@@ -309,7 +304,7 @@ fun WordScreen(
             val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = android.graphics.Color.argb(32, 24, 90, 189)
                 textSize = 46f
-                textAlign = Paint.Align.CENTER
+                this.textAlign = Paint.Align.CENTER
                 isFakeBoldText = true
             }
 
@@ -435,7 +430,6 @@ fun WordScreen(
             .fillMaxSize()
             .background(palette.bg)
     ) {
-        // Quick Access Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,11 +443,7 @@ fun WordScreen(
                 value = docTitle,
                 onValueChange = { docTitle = it },
                 singleLine = true,
-                textStyle = TextStyle(
-                    color = palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
+                textStyle = TextStyle(color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                 cursorBrush = SolidColor(WordAccent),
                 modifier = Modifier
                     .weight(1f)
@@ -463,67 +453,29 @@ fun WordScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(
-                    onClick = { doUndo() },
-                    enabled = undoStack.isNotEmpty() && !readOnly,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Undo,
-                        contentDescription = "Undo",
-                        tint = if (undoStack.isNotEmpty() && !readOnly) palette.text else palette.textMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
+                IconButton(onClick = { doUndo() }, enabled = undoStack.isNotEmpty() && !readOnly, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (undoStack.isNotEmpty() && !readOnly) palette.text else palette.textMuted, modifier = Modifier.size(18.dp))
                 }
-                IconButton(
-                    onClick = { doRedo() },
-                    enabled = redoStack.isNotEmpty() && !readOnly,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Redo,
-                        contentDescription = "Redo",
-                        tint = if (redoStack.isNotEmpty() && !readOnly) palette.text else palette.textMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
+                IconButton(onClick = { doRedo() }, enabled = redoStack.isNotEmpty() && !readOnly, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (redoStack.isNotEmpty() && !readOnly) palette.text else palette.textMuted, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { shareDocument() }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = "Share",
-                        tint = palette.text,
-                        modifier = Modifier.size(17.dp)
-                    )
+                    Icon(Icons.Default.Share, contentDescription = "Share", tint = palette.text, modifier = Modifier.size(17.dp))
                 }
                 IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Default.Save,
-                        contentDescription = "Save / Export",
-                        tint = WordAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(Icons.Default.Save, contentDescription = "Save / Export", tint = WordAccent, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { focusMode = !focusMode }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        if (focusMode) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                        contentDescription = "Focus",
-                        tint = palette.text,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(if (focusMode) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, contentDescription = "Focus", tint = palette.text, modifier = Modifier.size(18.dp))
                 }
             }
         }
 
         if (!focusMode) {
-            // Microsoft Word Ribbon Tabs
             val tabs = listOf("Home", "Insert", "Layout", "References", "Review", "View")
             val tabLabelsFa = mapOf(
-                "Home" to "خانه",
-                "Insert" to "درج",
-                "Layout" to "چیدمان",
-                "References" to "مراجع",
-                "Review" to "بازبینی",
-                "View" to "نما"
+                "Home" to "خانه", "Insert" to "درج", "Layout" to "چیدمان",
+                "References" to "مراجع", "Review" to "بازبینی", "View" to "نما"
             )
             ScrollableTabRow(
                 selectedTabIndex = tabs.indexOf(activeRibbonTab).coerceAtLeast(0),
@@ -548,7 +500,6 @@ fun WordScreen(
                 }
             }
 
-            // Ribbon Toolbar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -591,7 +542,6 @@ fun WordScreen(
                         WordActionChip(if (isRtl) "کپی کل" else "Copy All", palette) { copyAll() }
                         WordActionChip(if (isRtl) "پاک‌کردن" else "Clear", palette) { updateText("") }
                     }
-
                     "Insert" -> {
                         WordActionChip(if (isRtl) "• لیست" else "• List", palette) { updateText("$docText\n• ") }
                         WordActionChip(if (isRtl) "1. لیست" else "1. List", palette) { updateText("$docText\n1. ") }
@@ -602,23 +552,16 @@ fun WordScreen(
                         WordActionChip(if (isRtl) "باکس نکته" else "Callout", palette) {
                             updateText("$docText\n┌── نکته مهم ──┐\n│ متن یادآوری... │\n└───────────────┘\n")
                         }
-                        WordActionChip(if (isRtl) "نقل‌قول" else "Quote", palette) {
-                            updateText("$docText\n« متن نقل‌قول »\n")
-                        }
-                        WordActionChip(if (isRtl) "خط جداکننده" else "Divider", palette) {
-                            updateText("$docText\n────────────────────\n")
-                        }
+                        WordActionChip(if (isRtl) "نقل‌قول" else "Quote", palette) { updateText("$docText\n« متن نقل‌قول »\n") }
+                        WordActionChip(if (isRtl) "خط جداکننده" else "Divider", palette) { updateText("$docText\n────────────────────\n") }
                         WordActionChip(if (isRtl) "تاریخ" else "Date", palette) {
                             val dateStr = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date())
                             updateText("$docText $dateStr")
                         }
-                        WordActionChip(if (isRtl) "شکست صفحه" else "Page Break", palette) {
-                            updateText("$docText\n\n[ --- صفحه بعد --- ]\n\n")
-                        }
+                        WordActionChip(if (isRtl) "شکست صفحه" else "Page Break", palette) { updateText("$docText\n\n[ --- صفحه بعد --- ]\n\n") }
                         WordToggleChip(if (isRtl) "سربرگ" else "Header", showHeader, palette) { showHeader = !showHeader }
                         WordToggleChip(if (isRtl) "پاورقی صفحه" else "Footer", showFooter, palette) { showFooter = !showFooter }
                     }
-
                     "Layout" -> {
                         WordToggleChip(if (isRtl) "سفید" else "White", paperMode == "white", palette) { paperMode = "white" }
                         WordToggleChip(if (isRtl) "کرم" else "Sepia", paperMode == "sepia", palette) { paperMode = "sepia" }
@@ -638,45 +581,26 @@ fun WordScreen(
                             showWatermarkDialog = true
                         }
                     }
-
                     "References" -> {
-                        WordActionChip(if (isRtl) "فهرست مطالب (TOC)" else "Insert TOC", palette) {
-                            insertTableOfContents()
-                        }
-                        WordActionChip(if (isRtl) "درج پاورقی" else "Add Footnote", palette) {
-                            showFootnoteDialog = true
-                        }
+                        WordActionChip(if (isRtl) "فهرست مطالب (TOC)" else "Insert TOC", palette) { insertTableOfContents() }
+                        WordActionChip(if (isRtl) "درج پاورقی" else "Add Footnote", palette) { showFootnoteDialog = true }
                         if (footnotes.isNotEmpty()) {
-                            WordActionChip(if (isRtl) "پاک‌کردن پاورقی‌ها" else "Clear Footnotes", palette) {
-                                footnotes.clear()
-                            }
+                            WordActionChip(if (isRtl) "پاک‌کردن پاورقی‌ها" else "Clear Footnotes", palette) { footnotes.clear() }
                         }
-                        WordToggleChip(if (isRtl) "فهرست تیترها" else "Outline", showOutline, palette) {
-                            showOutline = !showOutline
-                        }
+                        WordToggleChip(if (isRtl) "فهرست تیترها" else "Outline", showOutline, palette) { showOutline = !showOutline }
                     }
-
                     "Review" -> {
                         WordActionChip(if (isRtl) "آمار کامل" else "Word Count", palette) { showStatsDialog = true }
                         WordActionChip(if (isRtl) "کامنت جدید +" else "New Comment", palette) { showCommentDialog = true }
-                        WordToggleChip(
-                            label = if (isRtl) "کامنت‌ها (${comments.size})" else "Comments (${comments.size})",
-                            active = showCommentsPane,
-                            palette = palette
-                        ) { showCommentsPane = !showCommentsPane }
+                        WordToggleChip(if (isRtl) "کامنت‌ها (${comments.size})" else "Comments (${comments.size})", showCommentsPane, palette) { showCommentsPane = !showCommentsPane }
                         WordDivider(palette)
                         WordActionChip(if (isRtl) "جستجو/جایگزینی" else "Find & Replace", palette) { showFindDialog = true }
                         WordActionChip(if (isRtl) "اصلاح ي/ك" else "Fix FA Text", palette) { normalizePersianText() }
                         WordActionChip(if (isRtl) "اعداد فارسی" else "FA Digits", palette) { convertDigits(true) }
                         WordActionChip(if (isRtl) "اعداد انگلیسی" else "EN Digits", palette) { convertDigits(false) }
                         WordDivider(palette)
-                        WordToggleChip(
-                            label = if (isRtl) "قفل ویرایش" else "Read Only",
-                            active = readOnly,
-                            palette = palette
-                        ) { readOnly = !readOnly }
+                        WordToggleChip(if (isRtl) "قفل ویرایش" else "Read Only", readOnly, palette) { readOnly = !readOnly }
                     }
-
                     "View" -> {
                         WordToggleChip(if (isRtl) "خط‌کش" else "Ruler", showRuler, palette) { showRuler = !showRuler }
                         WordToggleChip(if (isRtl) "فهرست تیترها" else "Outline", showOutline, palette) { showOutline = !showOutline }
@@ -692,7 +616,6 @@ fun WordScreen(
             }
         }
 
-        // Ruler
         if (showRuler && !focusMode) {
             Row(
                 modifier = Modifier
@@ -707,7 +630,6 @@ fun WordScreen(
             }
         }
 
-        // Navigation Outline Strip
         if (showOutline && !focusMode) {
             Row(
                 modifier = Modifier
@@ -721,8 +643,7 @@ fun WordScreen(
             ) {
                 if (outlineHeadings.isEmpty()) {
                     Text(
-                        text = if (isRtl) "تیترهایی با # یا ## اضافه کنید تا اینجا نمایش داده شوند."
-                        else "Add headings with # or ## to see outline.",
+                        text = if (isRtl) "تیترهایی با # یا ## اضافه کنید تا اینجا نمایش داده شوند." else "Add headings with # or ## to see outline.",
                         fontSize = 11.sp,
                         color = palette.textMuted
                     )
@@ -746,7 +667,6 @@ fun WordScreen(
             }
         }
 
-        // Paper Workspace
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -788,11 +708,7 @@ fun WordScreen(
                             value = headerText,
                             onValueChange = { if (!readOnly) headerText = it },
                             singleLine = true,
-                            textStyle = TextStyle(
-                                color = Color(0xFF6B7280),
-                                fontSize = 11.sp,
-                                textAlign = TextAlign.Center
-                            ),
+                            textStyle = TextStyle(color = Color(0xFF6B7280), fontSize = 11.sp, textAlign = TextAlign.Center),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
@@ -813,9 +729,7 @@ fun WordScreen(
                             fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal,
                             fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
                             textDecoration = when {
-                                isUnderline && isStrike -> TextDecoration.combine(
-                                    listOf(TextDecoration.Underline, TextDecoration.LineThrough)
-                                )
+                                isUnderline && isStrike -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
                                 isUnderline -> TextDecoration.Underline
                                 isStrike -> TextDecoration.LineThrough
                                 else -> TextDecoration.None
@@ -840,20 +754,8 @@ fun WordScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "[${idx + 1}] $fn",
-                                    color = Color(0xFF6B7280),
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "✕",
-                                    color = Color(0xFFDC2626),
-                                    fontSize = 11.sp,
-                                    modifier = Modifier
-                                        .clickable { footnotes.removeAt(idx) }
-                                        .padding(horizontal = 4.dp)
-                                )
+                                Text(text = "[${idx + 1}] $fn", color = Color(0xFF6B7280), fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                                Text(text = "✕", color = Color(0xFFDC2626), fontSize = 11.sp, modifier = Modifier.clickable { footnotes.removeAt(idx) }.padding(horizontal = 4.dp))
                             }
                         }
                     }
@@ -866,11 +768,7 @@ fun WordScreen(
                             value = footerText,
                             onValueChange = { if (!readOnly) footerText = it },
                             singleLine = true,
-                            textStyle = TextStyle(
-                                color = Color(0xFF6B7280),
-                                fontSize = 10.5.sp,
-                                textAlign = TextAlign.Center
-                            ),
+                            textStyle = TextStyle(color = Color(0xFF6B7280), fontSize = 10.5.sp, textAlign = TextAlign.Center),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -878,7 +776,6 @@ fun WordScreen(
             }
         }
 
-        // Comments Strip
         if (showCommentsPane && !focusMode) {
             Column(
                 modifier = Modifier
@@ -888,36 +785,14 @@ fun WordScreen(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isRtl) "کامنت‌ها (${comments.size})" else "Comments (${comments.size})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.text
-                    )
-                    Text(
-                        text = if (isRtl) "+ افزودن" else "+ Add",
-                        fontSize = 11.5.sp,
-                        color = WordAccent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { showCommentDialog = true }
-                    )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isRtl) "کامنت‌ها (${comments.size})" else "Comments (${comments.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.text)
+                    Text(if (isRtl) "+ افزودن" else "+ Add", fontSize = 11.5.sp, color = WordAccent, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { showCommentDialog = true })
                 }
                 if (comments.isEmpty()) {
-                    Text(
-                        text = if (isRtl) "هنوز کامنتی ثبت نشده است." else "No comments yet.",
-                        fontSize = 11.sp,
-                        color = palette.textMuted
-                    )
+                    Text(if (isRtl) "هنوز کامنتی ثبت نشده است." else "No comments yet.", fontSize = 11.sp, color = palette.textMuted)
                 } else {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         comments.forEachIndexed { idx, c ->
                             Column(
                                 modifier = Modifier
@@ -927,18 +802,9 @@ fun WordScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(c.text, color = Color(0xFF713F12), fontSize = 11.5.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(c.time, color = Color(0xFFA16207), fontSize = 9.5.sp)
-                                    Text(
-                                        "✕",
-                                        color = Color(0xFFB91C1C),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { comments.removeAt(idx) }
-                                    )
+                                    Text("✕", color = Color(0xFFB91C1C), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { comments.removeAt(idx) })
                                 }
                             }
                         }
@@ -947,7 +813,6 @@ fun WordScreen(
             }
         }
 
-        // Status Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -958,13 +823,8 @@ fun WordScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isRtl) {
-                    "$wordCount کلمه  |  $paragraphCount پاراگراف  |  $zoomPercent%" +
-                            if (readOnly) "  |  قفل" else ""
-                } else {
-                    "$wordCount words  |  $paragraphCount paras  |  $zoomPercent%" +
-                            if (readOnly) "  |  Read-only" else ""
-                },
+                text = if (isRtl) "$wordCount کلمه  |  $paragraphCount پاراگراف  |  $zoomPercent%" + if (readOnly) "  |  قفل" else ""
+                else "$wordCount words  |  $paragraphCount paras  |  $zoomPercent%" + if (readOnly) "  |  Read-only" else "",
                 fontSize = 11.sp,
                 color = palette.textMuted
             )
@@ -972,106 +832,59 @@ fun WordScreen(
         }
     }
 
-    // Export Dialog
     if (showExportDialog) {
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
             containerColor = palette.card,
-            title = {
-                Text(
-                    if (isRtl) "ذخیره و خروجی سند" else "Save & Export",
-                    color = palette.text,
-                    fontWeight = FontWeight.Bold
-                )
-            },
+            title = { Text(if (isRtl) "ذخیره و خروجی سند" else "Save & Export", color = palette.text, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { exportPdf(); showExportDialog = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (isRtl) "خروجی PDF واقعی (A4)" else "Export Real PDF (A4)") }
-                    Button(
-                        onClick = { saveAsFile("html"); showExportDialog = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = WordAccent),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (isRtl) "ذخیره HTML (قابل باز شدن در Word)" else "Save as HTML (Word-ready)") }
-                    OutlinedButton(
-                        onClick = { saveAsFile("txt"); showExportDialog = false },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (isRtl) "ذخیره متن ساده (.txt)" else "Save as Plain Text (.txt)", color = palette.text) }
+                    Button(onClick = { exportPdf(); showExportDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isRtl) "خروجی PDF واقعی (A4)" else "Export Real PDF (A4)")
+                    }
+                    Button(onClick = { saveAsFile("html"); showExportDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = WordAccent), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isRtl) "ذخیره HTML (قابل باز شدن در Word)" else "Save as HTML (Word-ready)")
+                    }
+                    OutlinedButton(onClick = { saveAsFile("txt"); showExportDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isRtl) "ذخیره متن ساده (.txt)" else "Save as Plain Text (.txt)", color = palette.text)
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showExportDialog = false }) {
-                    Text(if (isRtl) "بستن" else "Close", color = palette.textMuted)
-                }
+                TextButton(onClick = { showExportDialog = false }) { Text(if (isRtl) "بستن" else "Close", color = palette.textMuted) }
             }
         )
     }
 
-    // Find & Replace Dialog
     if (showFindDialog) {
         AlertDialog(
             onDismissRequest = { showFindDialog = false },
             containerColor = palette.card,
-            title = {
-                Text(
-                    if (isRtl) "جستجو و جایگزینی" else "Find & Replace",
-                    color = palette.text,
-                    fontWeight = FontWeight.Bold
-                )
-            },
+            title = { Text(if (isRtl) "جستجو و جایگزینی" else "Find & Replace", color = palette.text, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = findQuery,
-                        onValueChange = { findQuery = it },
-                        label = { Text(if (isRtl) "متن مورد نظر" else "Find") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = replaceQuery,
-                        onValueChange = { replaceQuery = it },
-                        label = { Text(if (isRtl) "جایگزین شود با" else "Replace with") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    OutlinedTextField(value = findQuery, onValueChange = { findQuery = it }, label = { Text(if (isRtl) "متن مورد نظر" else "Find") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = replaceQuery, onValueChange = { replaceQuery = it }, label = { Text(if (isRtl) "جایگزین شود با" else "Replace with") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (findQuery.isNotEmpty()) {
-                            updateText(docText.replace(findQuery, replaceQuery))
-                        }
-                        showFindDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = WordAccent)
-                ) { Text(if (isRtl) "جایگزینی همه" else "Replace All") }
+                Button(onClick = { if (findQuery.isNotEmpty()) updateText(docText.replace(findQuery, replaceQuery)); showFindDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = WordAccent)) {
+                    Text(if (isRtl) "جایگزینی همه" else "Replace All")
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showFindDialog = false }) {
-                    Text(if (isRtl) "بستن" else "Close", color = palette.textMuted)
-                }
+                TextButton(onClick = { showFindDialog = false }) { Text(if (isRtl) "بستن" else "Close", color = palette.textMuted) }
             }
         )
     }
 
-    // Footnote Dialog
     if (showFootnoteDialog) {
         AlertDialog(
             onDismissRequest = { showFootnoteDialog = false },
             containerColor = palette.card,
             title = { Text(if (isRtl) "درج پاورقی" else "Add Footnote", color = palette.text) },
             text = {
-                OutlinedTextField(
-                    value = footnoteDraft,
-                    onValueChange = { footnoteDraft = it },
-                    label = { Text(if (isRtl) "متن پاورقی یا منبع" else "Footnote / citation") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = footnoteDraft, onValueChange = { footnoteDraft = it }, label = { Text(if (isRtl) "متن پاورقی یا منبع" else "Footnote / citation") }, modifier = Modifier.fillMaxWidth())
             },
             confirmButton = {
                 Button(
@@ -1088,26 +901,18 @@ fun WordScreen(
                 ) { Text(if (isRtl) "درج" else "Insert") }
             },
             dismissButton = {
-                TextButton(onClick = { showFootnoteDialog = false }) {
-                    Text(if (isRtl) "بستن" else "Cancel", color = palette.textMuted)
-                }
+                TextButton(onClick = { showFootnoteDialog = false }) { Text(if (isRtl) "بستن" else "Cancel", color = palette.textMuted) }
             }
         )
     }
 
-    // Comment Dialog
     if (showCommentDialog) {
         AlertDialog(
             onDismissRequest = { showCommentDialog = false },
             containerColor = palette.card,
             title = { Text(if (isRtl) "کامنت جدید" else "New Comment", color = palette.text) },
             text = {
-                OutlinedTextField(
-                    value = commentDraft,
-                    onValueChange = { commentDraft = it },
-                    label = { Text(if (isRtl) "یادداشت بازبینی" else "Review note") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = commentDraft, onValueChange = { commentDraft = it }, label = { Text(if (isRtl) "یادداشت بازبینی" else "Review note") }, modifier = Modifier.fillMaxWidth())
             },
             confirmButton = {
                 Button(
@@ -1124,14 +929,11 @@ fun WordScreen(
                 ) { Text(if (isRtl) "ثبت" else "Add") }
             },
             dismissButton = {
-                TextButton(onClick = { showCommentDialog = false }) {
-                    Text(if (isRtl) "بستن" else "Cancel", color = palette.textMuted)
-                }
+                TextButton(onClick = { showCommentDialog = false }) { Text(if (isRtl) "بستن" else "Cancel", color = palette.textMuted) }
             }
         )
     }
 
-    // Watermark Dialog
     if (showWatermarkDialog) {
         AlertDialog(
             onDismissRequest = { showWatermarkDialog = false },
@@ -1139,13 +941,7 @@ fun WordScreen(
             title = { Text(if (isRtl) "واترمارک صفحه" else "Page Watermark", color = palette.text) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = watermarkDraft,
-                        onValueChange = { watermarkDraft = it },
-                        label = { Text(if (isRtl) "مثلاً: محرمانه" else "e.g. CONFIDENTIAL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    OutlinedTextField(value = watermarkDraft, onValueChange = { watermarkDraft = it }, label = { Text(if (isRtl) "مثلاً: محرمانه" else "e.g. CONFIDENTIAL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("محرمانه", "پیش‌نویس", "DRAFT").forEach { preset ->
                             WordActionChip(preset, palette) { watermarkDraft = preset }
@@ -1154,24 +950,16 @@ fun WordScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        watermarkText = watermarkDraft.trim()
-                        showWatermarkDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = WordAccent)
-                ) { Text(if (isRtl) "اعمال" else "Apply") }
+                Button(onClick = { watermarkText = watermarkDraft.trim(); showWatermarkDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = WordAccent)) {
+                    Text(if (isRtl) "اعمال" else "Apply")
+                }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    watermarkText = ""
-                    showWatermarkDialog = false
-                }) { Text(if (isRtl) "حذف" else "Clear", color = palette.textMuted) }
+                TextButton(onClick = { watermarkText = ""; showWatermarkDialog = false }) { Text(if (isRtl) "حذف" else "Clear", color = palette.textMuted) }
             }
         )
     }
 
-    // Word Stats Dialog
     if (showStatsDialog) {
         AlertDialog(
             onDismissRequest = { showStatsDialog = false },
@@ -1189,10 +977,9 @@ fun WordScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = { showStatsDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = WordAccent)
-                ) { Text(if (isRtl) "بستن" else "Close") }
+                Button(onClick = { showStatsDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = WordAccent)) {
+                    Text(if (isRtl) "بستن" else "Close")
+                }
             }
         )
     }
@@ -1200,10 +987,7 @@ fun WordScreen(
 
 @Composable
 private fun StatRow(label: String, value: String, palette: AppPalette) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(text = label, color = palette.textMuted, fontSize = 13.sp)
         Text(text = value, color = palette.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
@@ -1215,50 +999,26 @@ private fun WordDivider(palette: AppPalette) {
 }
 
 @Composable
-private fun WordToggleChip(
-    label: String,
-    active: Boolean,
-    palette: AppPalette,
-    onClick: () -> Unit
-) {
+private fun WordToggleChip(label: String, active: Boolean, palette: AppPalette, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
         color = if (active) WordAccent.copy(alpha = if (palette.isDark) 0.38f else 0.16f) else palette.surface,
-        modifier = Modifier.border(
-            1.dp,
-            if (active) WordAccent else palette.border,
-            RoundedCornerShape(6.dp)
-        )
+        modifier = Modifier.border(1.dp, if (active) WordAccent else palette.border, RoundedCornerShape(6.dp))
     ) {
-        Text(
-            text = label,
-            color = if (active) WordAccent else palette.text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
+        Text(text = label, color = if (active) WordAccent else palette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
     }
 }
 
 @Composable
-private fun WordActionChip(
-    label: String,
-    palette: AppPalette,
-    onClick: () -> Unit
-) {
+private fun WordActionChip(label: String, palette: AppPalette, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
         color = palette.surface,
         modifier = Modifier.border(1.dp, palette.border, RoundedCornerShape(6.dp))
     ) {
-        Text(
-            text = label,
-            color = palette.text,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
+        Text(text = label, color = palette.text, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
     }
 }
 
@@ -1269,11 +1029,7 @@ private fun WordColorDot(color: Color, selected: Boolean, onClick: () -> Unit) {
             .size(20.dp)
             .clip(CircleShape)
             .background(color)
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) WordAccent else Color.Gray.copy(alpha = 0.6f),
-                shape = CircleShape
-            )
+            .border(width = if (selected) 2.dp else 1.dp, color = if (selected) WordAccent else Color.Gray.copy(alpha = 0.6f), shape = CircleShape)
             .clickable(onClick = onClick)
     )
 }
