@@ -84,6 +84,11 @@ configurations.all {
     exclude(group = "stax", module = "stax-api")
     exclude(group = "xml-apis", module = "xml-apis")
     exclude(group = "org.apache.xmlgraphics", module = "batik-all")
+
+    // حل تداخل نسخه‌های BouncyCastle بین PdfBox و iText 8
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
+    exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
 }
 
 dependencies {
