@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 private val ConverterAccent = Color(0xFF7C3AED)
+private val CloudAccent = Color(0xFF0EA5E9)
 
 private enum class ConverterCategory(val labelFa: String, val labelEn: String) {
     ALL("همه", "All"),
@@ -66,7 +67,8 @@ private data class ConversionToolItem(
     val badge: String,
     val category: ConverterCategory,
     val color: Color,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val supportsCloud: Boolean = false
 )
 
 private data class ConvertedOutputItem(
@@ -88,6 +90,11 @@ fun ConverterScreen(
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("") }
 
+    // حالت ترکیبی: وقتی روشن باشد، تبدیل‌های آفیس به PDF ابتدا با سرویس ابری (LibreOffice)
+    // امتحان می‌شوند و در صورت خطا/آفلاین‌بودن، خودکار به موتور آفلاین سوئیچ می‌کنند.
+    var useCloudWhenAvailable by remember { mutableStateOf(true) }
+    var showCloudSettingsDialog by remember { mutableStateOf(false) }
+
     // دیالوگ ورودی متن مستقیم برای Markdown و HTML
     var showMarkdownDialog by remember { mutableStateOf(false) }
     var markdownOutputAsPdf by remember { mutableStateOf(true) }
@@ -107,7 +114,8 @@ fun ConverterScreen(
                 badge = "DOCX→PDF",
                 category = ConverterCategory.OFFICE,
                 color = Color(0xFF185ABD),
-                icon = Icons.Default.Description
+                icon = Icons.Default.Description,
+                supportsCloud = true
             ),
             ConversionToolItem(
                 id = ConversionActionId.EXCEL_TO_PDF,
@@ -118,7 +126,8 @@ fun ConverterScreen(
                 badge = "XLSX→PDF",
                 category = ConverterCategory.OFFICE,
                 color = Color(0xFF107C41),
-                icon = Icons.Default.TableChart
+                icon = Icons.Default.TableChart,
+                supportsCloud = true
             ),
             ConversionToolItem(
                 id = ConversionActionId.SLIDES_TO_PDF,
@@ -129,7 +138,8 @@ fun ConverterScreen(
                 badge = "PPTX→PDF",
                 category = ConverterCategory.OFFICE,
                 color = Color(0xFFC43E1C),
-                icon = Icons.Default.Slideshow
+                icon = Icons.Default.Slideshow,
+                supportsCloud = true
             ),
             ConversionToolItem(
                 id = ConversionActionId.IMAGES_TO_PDF,
@@ -252,13 +262,60 @@ fun ConverterScreen(
     fun recordAndShare(file: File, mimeType: String, label: String) {
         recentOutputs.add(0, ConvertedOutputItem(file, mimeType, label))
         if (recentOutputs.size > 15) recentOutputs.removeAt(recentOutputs.lastIndex)
-        statusMessage = if (isRtl) "انجام شد: ${file.name}" else "Done: ${file.name}"
+        statusMessage = if (isRtl) "انجام شد ($label): ${file.name}" else "Done ($label): ${file.name}"
         Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
         ConverterHeavyEngine.shareFile(context, file, mimeType)
     }
 
     fun resolveDisplayName(uri: Uri, fallback: String): String =
         uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { fallback } ?: fallback
+
+    /**
+     * اجرای ترکیبی آفیس به PDF:
+     * ۱) اگر حالت ابری روشن باشد، ابتدا با سرویس آنلاین LibreOffice تبدیل می‌شود.
+     * ۲) در صورت خطا، قطع اینترنت یا تایم‌اوت، به‌صورت خودکار با موتور آفلاین اجرا می‌شود.
+     */
+    suspend fun convertOfficeHybrid(
+        uri: Uri,
+        fileName: String,
+        labelBase: String,
+        offlineConvert: suspend () -> Result<File>
+    ) {
+        if (useCloudWhenAvailable) {
+            statusMessage = if (isRtl) "در حال رندر ابری (LibreOffice): $fileName..." else "Cloud rendering: $fileName..."
+            val cloudResult = CloudRenderEngine.convertOfficeToPdfOnline(context, uri, fileName)
+            if (cloudResult.isSuccess) {
+                val file = cloudResult.getOrThrow()
+                val tag = if (isRtl) "$labelBase • ابری" else "$labelBase • Cloud"
+                recordAndShare(file, "application/pdf", tag)
+                return
+            } else {
+                val errShort = cloudResult.exceptionOrNull()?.message?.take(60).orEmpty()
+                statusMessage = if (isRtl) {
+                    "سرویس ابری در دسترس نیست ($errShort)؛ سوییچ خودکار به موتور آفلاین..."
+                } else {
+                    "Cloud unavailable; switching to offline engine..."
+                }
+                Toast.makeText(
+                    context,
+                    if (isRtl) "عدم دسترسی به سرویس ابری — ادامه با موتور آفلاین" else "Falling back to offline engine",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            statusMessage = if (isRtl) "در حال تبدیل آفلاین: $fileName..." else "Offline converting: $fileName..."
+        }
+
+        offlineConvert()
+            .onSuccess { file ->
+                val tag = if (isRtl) "$labelBase • آفلاین" else "$labelBase • Offline"
+                recordAndShare(file, "application/pdf", tag)
+            }
+            .onFailure {
+                statusMessage = "Error: ${it.message}"
+                Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+            }
+    }
 
     // انتخاب تک‌فایل برای تبدیلات
     val singleFileLauncher = rememberLauncherForActivityResult(
@@ -277,19 +334,19 @@ fun ConverterScreen(
         scope.launch {
             when (action) {
                 ConversionActionId.WORD_TO_PDF -> {
-                    ConverterHeavyEngine.wordToPdf(context, uri, fileName, isRtl)
-                        .onSuccess { recordAndShare(it, "application/pdf", "DOCX→PDF") }
-                        .onFailure { statusMessage = "Error: ${it.message}"; Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show() }
+                    convertOfficeHybrid(uri, fileName, "DOCX→PDF") {
+                        ConverterHeavyEngine.wordToPdf(context, uri, fileName, isRtl)
+                    }
                 }
                 ConversionActionId.EXCEL_TO_PDF -> {
-                    ConverterHeavyEngine.excelToPdf(context, uri, fileName, isRtl)
-                        .onSuccess { recordAndShare(it, "application/pdf", "XLSX→PDF") }
-                        .onFailure { statusMessage = "Error: ${it.message}"; Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show() }
+                    convertOfficeHybrid(uri, fileName, "XLSX→PDF") {
+                        ConverterHeavyEngine.excelToPdf(context, uri, fileName, isRtl)
+                    }
                 }
                 ConversionActionId.SLIDES_TO_PDF -> {
-                    ConverterHeavyEngine.slidesToPdf(context, uri, fileName, isRtl)
-                        .onSuccess { recordAndShare(it, "application/pdf", "PPTX→PDF") }
-                        .onFailure { statusMessage = "Error: ${it.message}"; Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show() }
+                    convertOfficeHybrid(uri, fileName, "PPTX→PDF") {
+                        ConverterHeavyEngine.slidesToPdf(context, uri, fileName, isRtl)
+                    }
                 }
                 ConversionActionId.EXCEL_TO_CSV -> {
                     ConverterHeavyEngine.excelToCsv(context, uri, fileName)
@@ -404,7 +461,7 @@ fun ConverterScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -422,24 +479,75 @@ fun ConverterScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = if (isRtl) "مرکز تبدیلات پیشرفته" else "Pro File Converter",
+                        text = if (isRtl) "مرکز تبدیلات ترکیبی" else "Hybrid File Converter",
                         color = palette.text,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (isRtl) "Apache POI • iText 8 • PDFium • CommonMark" else "Offline • POI • iText 8 • PDFium",
+                        text = if (isRtl) "ابری (LibreOffice) + آفلاین (POI • iText 8 • PDFium)"
+                        else "Cloud LibreOffice + Offline Fallback",
                         color = palette.textMuted,
-                        fontSize = 10.5.sp
+                        fontSize = 10.sp
                     )
                 }
             }
+            IconButton(
+                onClick = { showCloudSettingsDialog = true },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = "Cloud Settings",
+                    tint = if (useCloudWhenAvailable) CloudAccent else palette.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        // نوار سوییچ ابری / آفلاین
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (useCloudWhenAvailable) CloudAccent.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
+                    else palette.card
+                )
+                .border(1.dp, palette.border)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = if (useCloudWhenAvailable) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                    contentDescription = null,
+                    tint = if (useCloudWhenAvailable) CloudAccent else palette.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (useCloudWhenAvailable) {
+                        if (isRtl) "حالت ابری روشن (با پشتیبان خودکار آفلاین)" else "Cloud Mode ON (Auto offline fallback)"
+                    } else {
+                        if (isRtl) "حالت فقط آفلاین (۱۰۰٪ بدون اینترنت)" else "Offline-Only Mode"
+                    },
+                    color = if (useCloudWhenAvailable) CloudAccent else palette.textMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Switch(
+                checked = useCloudWhenAvailable,
+                onCheckedChange = { useCloudWhenAvailable = it },
+                colors = SwitchDefaults.colors(checkedTrackColor = CloudAccent)
+            )
         }
 
         if (busy) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
-                color = ConverterAccent
+                color = if (useCloudWhenAvailable) CloudAccent else ConverterAccent
             )
         }
 
@@ -524,12 +632,23 @@ fun ConverterScreen(
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isRtl) tool.titleFa else tool.titleEn,
-                            color = palette.text,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isRtl) tool.titleFa else tool.titleEn,
+                                color = palette.text,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (tool.supportsCloud && useCloudWhenAvailable) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    Icons.Default.CloudQueue,
+                                    contentDescription = "Hybrid Cloud",
+                                    tint = CloudAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isRtl) tool.descFa else tool.descEn,
@@ -604,6 +723,73 @@ fun ConverterScreen(
                 }
             }
         }
+    }
+
+    // دیالوگ تنظیمات و تست سلامت سرویس رندر ابری
+    if (showCloudSettingsDialog) {
+        var urlDraft by remember { mutableStateOf(CloudRenderEngine.baseUrl) }
+        var pingStatus by remember { mutableStateOf("") }
+        var pinging by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showCloudSettingsDialog = false },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = if (isRtl) "تنظیمات سرویس رندر ابری" else "Cloud Render Settings",
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        label = { Text(if (isRtl) "آدرس سرویس Render (Gotenberg)" else "Gotenberg Server URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        enabled = !pinging && urlDraft.isNotBlank(),
+                        onClick = {
+                            CloudRenderEngine.baseUrl = urlDraft.trim()
+                            pinging = true
+                            pingStatus = if (isRtl) "در حال بررسی..." else "Checking..."
+                            scope.launch {
+                                val ok = CloudRenderEngine.pingHealth()
+                                pingStatus = if (ok) {
+                                    if (isRtl) "سرویس آنلاین و آماده است ✓" else "Server is online ✓"
+                                } else {
+                                    if (isRtl) "در دسترس نیست (ممکن است روی پلن رایگان خواب باشد)" else "Unavailable (may be sleeping)"
+                                }
+                                pinging = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isRtl) "تست اتصال (/health)" else "Test Connection", color = palette.text)
+                    }
+                    if (pingStatus.isNotBlank()) {
+                        Text(pingStatus, color = CloudAccent, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        CloudRenderEngine.baseUrl = urlDraft.trim()
+                        showCloudSettingsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CloudAccent)
+                ) { Text(if (isRtl) "ذخیره" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloudSettingsDialog = false }) {
+                    Text(if (isRtl) "بستن" else "Close", color = palette.textMuted)
+                }
+            }
+        )
     }
 
     // دیالوگ تبدیل Markdown به PDF یا HTML
