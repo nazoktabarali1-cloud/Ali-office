@@ -21,7 +21,6 @@ import com.itextpdf.kernel.font.PdfFontFactory
 import com.itextpdf.kernel.geom.PageSize
 import com.itextpdf.kernel.geom.Rectangle
 import com.itextpdf.kernel.pdf.CompressionConstants
-import com.itextpdf.kernel.pdf.EncryptionConstants
 import com.itextpdf.kernel.pdf.PdfArray
 import com.itextpdf.kernel.pdf.PdfDictionary
 import com.itextpdf.kernel.pdf.PdfDocument
@@ -40,7 +39,6 @@ import com.itextpdf.kernel.pdf.annot.PdfTextAnnotation
 import com.itextpdf.kernel.pdf.canvas.PdfCanvas
 import com.itextpdf.kernel.pdf.canvas.PdfCanvasConstants
 import com.itextpdf.kernel.pdf.canvas.parser.PdfTextExtractor
-import com.itextpdf.kernel.pdf.extgstate.PdfExtGState
 import com.itextpdf.kernel.pdf.layer.PdfLayer
 import com.itextpdf.kernel.pdf.navigation.PdfExplicitDestination
 import com.itextpdf.kernel.pdf.xobject.PdfImageXObject
@@ -51,14 +49,9 @@ import com.itextpdf.layout.element.Image
 import com.itextpdf.layout.element.Paragraph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.apache.poi.ss.usermodel.DataFormatter
-import org.apache.poi.ss.usermodel.WorkbookFactory
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import org.apache.poi.xwpf.usermodel.XWPFDocument
-import org.commonmark.ext.gfm.tables.TablesExtension
-import org.commonmark.parser.Parser
-import org.commonmark.renderer.html.HtmlRenderer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -89,6 +82,11 @@ data class PdfExtractedAssets(
 data class PdfBookmarkEntry(
     val title: String,
     val pageNumber: Int
+)
+
+data class PdfFormResult(
+    val fields: Map<String, String>,
+    val outputFile: File
 )
 
 object PdfProSuiteEngine {
@@ -235,17 +233,17 @@ object PdfProSuiteEngine {
             writeIntLE(out, p, count); p += 4
             writeIntLE(out, p, value); p += 4
         }
-        putIfd(256, 4, 1, w)             // ImageWidth
-        putIfd(257, 4, 1, h)             // ImageLength
-        putIfd(258, 3, 3, 134)           // BitsPerSample offset
-        putIfd(259, 3, 1, 1)             // Compression = None
-        putIfd(262, 3, 1, 2)             // Photometric = RGB
-        putIfd(273, 4, 1, headerSize)    // StripOffsets
-        putIfd(277, 3, 1, 3)             // SamplesPerPixel
-        putIfd(278, 4, 1, h)             // RowsPerStrip
-        putIfd(279, 4, 1, stripBytes)    // StripByteCounts
-        putIfd(296, 3, 1, 1)             // ResolutionUnit
-        writeIntLE(out, 130, 0)          // Next IFD = 0
+        putIfd(256, 4, 1, w)
+        putIfd(257, 4, 1, h)
+        putIfd(258, 3, 3, 134)
+        putIfd(259, 3, 1, 1)
+        putIfd(262, 3, 1, 2)
+        putIfd(273, 4, 1, headerSize)
+        putIfd(277, 3, 1, 3)
+        putIfd(278, 4, 1, h)
+        putIfd(279, 4, 1, stripBytes)
+        putIfd(296, 3, 1, 1)
+        writeIntLE(out, 130, 0)
         writeShortLE(out, 134, 8)
         writeShortLE(out, 136, 8)
         writeShortLE(out, 138, 8)
@@ -268,11 +266,10 @@ object PdfProSuiteEngine {
         bos.write("GIF89a".toByteArray(Charsets.US_ASCII))
         bos.write(w and 0xFF); bos.write((w shr 8) and 0xFF)
         bos.write(h and 0xFF); bos.write((h shr 8) and 0xFF)
-        bos.write(0xF7) // Global Color Table 256 colors
+        bos.write(0xF7)
         bos.write(0x00)
         bos.write(0x00)
 
-        // 3-3-2 RGB global palette
         for (i in 0 until 256) {
             val r = ((i shr 5) and 0x07) * 255 / 7
             val g = ((i shr 2) and 0x07) * 255 / 7
@@ -312,7 +309,6 @@ object PdfProSuiteEngine {
             }
             if (bmp !== raw) bmp.recycle()
 
-            // LZW با کد ثابت ۹-بیتی و Clear Code برای جلوگیری از سرریز دیکشنری
             bos.write(8)
             val subBuf = ByteArrayOutputStream()
             var bitAcc = 0
@@ -326,7 +322,7 @@ object PdfProSuiteEngine {
                     bitCount -= 8
                 }
             }
-            emit9(256) // Clear
+            emit9(256)
             var runCount = 0
             for (b in indexed) {
                 emit9(b.toInt() and 0xFF)
@@ -336,7 +332,7 @@ object PdfProSuiteEngine {
                     runCount = 0
                 }
             }
-            emit9(257) // EOI
+            emit9(257)
             if (bitCount > 0) subBuf.write(bitAcc and 0xFF)
 
             val lzwBytes = subBuf.toByteArray()
@@ -391,7 +387,7 @@ object PdfProSuiteEngine {
     suspend fun pdfToImagesFormat(
         context: Context,
         uri: Uri,
-        format: String, // "jpg", "png", "bmp", "tiff", "gif"
+        format: String,
         baseName: String = "PdfExport",
         scale: Float = 1.8f,
         maxPages: Int = 25
@@ -684,7 +680,7 @@ object PdfProSuiteEngine {
     suspend fun pdfToOpenDoc(
         context: Context,
         uri: Uri,
-        ext: String, // "odt", "ods", "odp"
+        ext: String,
         name: String = "doc"
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -749,7 +745,7 @@ object PdfProSuiteEngine {
     }
 
     // =========================================================================
-    // دسته ۲) فرمت‌های دیگر به PDF (شامل URL و EPUB و SVG و Scan Enhance)
+    // دسته ۲) فرمت‌های دیگر به PDF
     // =========================================================================
 
     suspend fun urlToPdf(context: Context, urlString: String, name: String = "WebPage"): Result<File> =
@@ -977,7 +973,7 @@ object PdfProSuiteEngine {
     suspend fun compressAndOptimize(
         context: Context,
         uri: Uri,
-        rasterQuality: Int? = null, // null = بدون رستر (فشرده‌سازی جریان PDF)، یا 30..90 برای کاهش حجم تصویر
+        rasterQuality: Int? = null,
         name: String = "Compressed"
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1289,7 +1285,7 @@ object PdfProSuiteEngine {
         valuesToFill: Map<String, String> = emptyMap(),
         flatten: Boolean = false,
         name: String = "FilledForm"
-    ): Result<Pair, File>> = withContext(Dispatchers.IO) {
+    ): Result<PdfFormResult> = withContext(Dispatchers.IO) {
         runCatching {
             val temp = copyUriToTemp(context, uri)
             val out = outFile(context, name, "pdf")
@@ -1307,7 +1303,7 @@ object PdfProSuiteEngine {
                         if (flatten) form.flattenFields()
                     }
                 }
-                extracted to out
+                PdfFormResult(extracted, out)
             } finally { temp.delete() }
         }
     }
@@ -1516,7 +1512,6 @@ object PdfProSuiteEngine {
                             textSb.append("--- Page $i ---\n")
                                 .append(PdfTextExtractor.getTextFromPage(page)).append("\n\n")
 
-                            // Links
                             val annots = page.pdfObject.getAsArray(PdfName.Annots)
                             if (annots != null) {
                                 for (aIdx in 0 until annots.size()) {
@@ -1529,7 +1524,6 @@ object PdfProSuiteEngine {
                                 }
                             }
 
-                            // Images
                             val xObjs = page.resources.getResource(PdfName.XObject)
                             if (xObjs != null) {
                                 xObjs.keySet().forEach { key ->
@@ -1546,7 +1540,6 @@ object PdfProSuiteEngine {
                                 }
                             }
 
-                            // Embedded Fonts
                             val fDict = page.resources.getResource(PdfName.Font)
                             if (fDict != null) {
                                 fDict.keySet().forEach { key ->
@@ -1673,7 +1666,7 @@ object PdfProSuiteEngine {
         }
 
     // =========================================================================
-    // دسته ۶) OCR آفلاین با Tesseract (نیازمند <filesDir>/tessdata/fas.traineddata و eng.traineddata)
+    // دسته ۶) OCR آفلاین با Tesseract
     // =========================================================================
 
     fun hasTessData(context: Context, lang: String = "eng"): Boolean {
@@ -1685,7 +1678,7 @@ object PdfProSuiteEngine {
         context: Context,
         uri: Uri,
         isPdfInput: Boolean,
-        lang: String = "eng", // یا "fas+eng" وقتی هر دو traineddata موجودند
+        lang: String = "eng",
         outName: String = "Searchable_OCR"
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
