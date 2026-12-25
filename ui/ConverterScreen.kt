@@ -1,3 +1,4 @@
+
 package com.office.suite.ui
 
 import android.content.Intent
@@ -337,12 +338,12 @@ fun ConverterScreen(
                                 if (idx > 0) entry.substring(0, idx).trim() to entry.substring(idx + 1).trim() else null
                             }.toMap()
                         val res = PdfProSuiteEngine.fillOrExtractForm(context, uri1!!, pairs, false, "${name1}_filled").getOrThrow()
-                        finishSuccess(res.second, "application/pdf")
+                        finishSuccess(res.outputFile, "application/pdf")
                     }
                     "form_extract" -> {
-                        val pair = PdfProSuiteEngine.fillOrExtractForm(context, uri1!!).getOrThrow()
+                        val res = PdfProSuiteEngine.fillOrExtractForm(context, uri1!!).getOrThrow()
                         val txt = File(context.getExternalFilesDir(null) ?: context.filesDir, "${name1}_fields.txt")
-                        txt.writeText(pair.first.entries.joinToString("\n") { "${it.key}: ${it.value}" }.ifBlank { "No form fields found." })
+                        txt.writeText(res.fields.entries.joinToString("\n") { "${it.key}: ${it.value}" }.ifBlank { "No form fields found." })
                         finishSuccess(txt, "text/plain")
                     }
                     "sign_p12" -> AliCloudApiClient.uploadTwoFilesAndConvert(
@@ -791,7 +792,7 @@ fun ConverterScreen(
             containerColor = palette.card,
             title = {
                 Text(
-                    text = if (isRtl) act.titleFa else act.titleEn,
+                    text = if (isRtl) "تبدیل لینک وب به PDF" else "Web URL to PDF",
                     color = palette.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
