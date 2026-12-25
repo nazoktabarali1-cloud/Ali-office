@@ -29,12 +29,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.itextpdf.kernel.geom.PageSize
 import com.itextpdf.kernel.geom.Rectangle
 import com.office.suite.AppPalette
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
 
 private val ConvAccent = Color(0xFF0F766E)
 private val CloudAccent = Color(0xFF2563EB)
@@ -112,16 +112,19 @@ private val AllConvActions: List<ConvAction> = listOf(
     ConvAction("rotate", "چرخش ۹۰ درجه صفحات", "Rotate 90°", "چرخش همه صفحات", "Rotate all pages", ConvCategory.PDF_TOOLS),
     ConvAction("crop", "برش حاشیه (Crop)", "Crop Margins", "برش استاندارد ۳۶pt", "Crop 36pt margins", ConvCategory.PDF_TOOLS),
     ConvAction("compress", "فشرده‌سازی جریان PDF", "Compress (Lossless)", "بدون افت کیفیت متن", "Stream compression", ConvCategory.PDF_TOOLS),
-    ConvAction("compress_img", "فشرده‌سازی قوی (کاهش حجم)", "Compress Heavy", "رستر با کیفیت ۷۰٪", "Raster 70% quality", ConvCategory.PDF_TOOLS),
-    ConvAction("compress_c", "فشرده‌سازی ابری (Ghostscript)", "Compress (Cloud GS)", "بهینه‌سازی حرفه‌ای", "Ghostscript ebook", ConvCategory.PDF_TOOLS, isCloud = true),
+    ConvAction("quality_off", "تنظیم سطح کیفیت (آفلاین)", "Set PDF Quality (Offline)", "کیفیت ۳۰ تا ۹۵ درصد", "Raster quality 30..95", ConvCategory.PDF_TOOLS, needsTextParam = "کیفیت بین 30 تا 95 (مثال: 70)"),
+    ConvAction("quality_c", "تنظیم کیفیت (ابری GS)", "Set Quality (Cloud GS)", "screen / ebook / printer / prepress", "Ghostscript preset", ConvCategory.PDF_TOOLS, isCloud = true, needsTextParam = "screen یا ebook یا printer یا prepress"),
     ConvAction("encrypt", "افزودن رمز عبور AES-256", "Encrypt AES-256", "قفل امنیتی قوی", "Strong AES-256 lock", ConvCategory.PDF_TOOLS, needsTextParam = "رمز عبور جدید"),
     ConvAction("decrypt", "حذف رمز عبور", "Decrypt PDF", "نیازمند رمز فعلی", "Requires password", ConvCategory.PDF_TOOLS, needsTextParam = "رمز عبور فعلی PDF"),
     ConvAction("watermark", "افزودن واترمارک متنی", "Add Watermark", "متن مورب روی صفحات", "Diagonal watermark", ConvCategory.PDF_TOOLS, needsTextParam = "متن واترمارک"),
     ConvAction("header_footer", "سربرگ، پابرگ و شماره صفحه", "Header/Footer & #", "شماره‌گذاری خودکار", "Auto page numbers", ConvCategory.PDF_TOOLS, needsTextParam = "متن پابرگ (یا خالی)"),
     ConvAction("bookmark", "افزودن نشانک (Bookmark)", "Add Bookmark", "مثال: فصل اول|1", "e.g. Chapter 1|1", ConvCategory.PDF_TOOLS, needsTextParam = "عنوان|شماره صفحه"),
+    ConvAction("link_add", "افزودن لینک و هایپرلینک", "Add Hyperlink", "روی صفحه اول", "Clickable URI rect", ConvCategory.PDF_TOOLS, needsTextParam = "آدرس لینک (مثال: https://example.com)"),
     ConvAction("highlight", "افزودن هایلایت / یادداشت", "Add Note & Highlight", "روی صفحه اول", "Annotate page 1", ConvCategory.PDF_TOOLS, needsTextParam = "متن یادداشت"),
     ConvAction("form_add", "افزودن فیلد فرم قابل پر کردن", "Add Fillable Field", "ایجاد AcroForm واقعی", "Real AcroForm field", ConvCategory.PDF_TOOLS, needsTextParam = "نام فیلد فرم"),
+    ConvAction("form_fill", "پر کردن فرم PDF", "Fill PDF Form", "مثال: Field1=Ali,Field2=123", "key=value pairs", ConvCategory.PDF_TOOLS, needsTextParam = "مقادیر فرم (نام=مقدار، جدا با کاما)"),
     ConvAction("form_extract", "استخراج داده‌های فرم", "Extract Form Data", "خروجی JSON/TXT", "Dump AcroForm values", ConvCategory.PDF_TOOLS),
+    ConvAction("sign_p12", "افزودن امضای دیجیتال (.p12)", "Digital Sign (.p12)", "PDF + فایل گواهی .p12 ابری", "Cloud PKCS#12 sign", ConvCategory.PDF_TOOLS, isCloud = true, needsSecondFile = true, needsTextParam = "رمز عبور فایل .p12"),
     ConvAction("rm_sig", "حذف امضای دیجیتال", "Remove Signatures", "پاک‌کردن فیلدهای امضا", "Remove Sig fields", ConvCategory.PDF_TOOLS),
     ConvAction("redact", "پاک‌سازی حساس (آفلاین)", "Visual Redact", "پوشش سیاه + حذف متادیتا", "Mask + scrub metadata", ConvCategory.PDF_TOOLS),
     ConvAction("redact_c", "پاک‌سازی واقعی متن (ابری)", "True Redact (Cloud)", "حذف جریان متن (PyMuPDF)", "True stream redaction", ConvCategory.PDF_TOOLS, isCloud = true, needsTextParam = "عبارت حساس برای حذف"),
@@ -142,6 +145,7 @@ private val AllConvActions: List<ConvAction> = listOf(
     // ۴) ابزارهای تخصصی PDF به PDF
     ConvAction("resize_a4", "تغییر اندازه به A4", "Resize to A4", "حاشیه استاندارد ۲۰pt", "Fit to A4 + 20pt", ConvCategory.SPECIAL),
     ConvAction("resize_land", "تغییر جهت به افقی (Landscape)", "Change to Landscape", "A4 افقی با حاشیه", "A4 Landscape fit", ConvCategory.SPECIAL),
+    ConvAction("resize_custom", "تغییر حاشیه و اندازه دلخواه", "Custom Margin & Size", "مثال: 40|L (یا P عمودی)", "margin|L or P", ConvCategory.SPECIAL, needsTextParam = "حاشیه به pt|جهت L یا P (مثال: 40|P)"),
     ConvAction("letterhead", "افزودن کاغذ سربرگ", "Apply Letterhead", "PDF اصلی + PDF سربرگ", "Content + letterhead", ConvCategory.SPECIAL, needsSecondFile = true),
     ConvAction("split_bm", "تقسیم بر اساس نشانک", "Split by Bookmarks", "هر فصل یک فایل", "Split per outline", ConvCategory.SPECIAL),
     ConvAction("split_sz", "تقسیم بر اساس حجم (MB)", "Split by Size (MB)", "حداکثر حجم هر فایل", "Max MB per part", ConvCategory.SPECIAL, needsTextParam = "حداکثر حجم به مگابایت (مثال: 2)"),
@@ -151,17 +155,21 @@ private val AllConvActions: List<ConvAction> = listOf(
     ConvAction("hyb_e", "PDF → Excel → PDF", "PDF → XLSX → PDF", "تبدیل رفت‌وبرگشتی", "Roundtrip via XLSX", ConvCategory.HYBRID),
     ConvAction("hyb_i", "PDF → Image → PDF", "PDF → JPG → PDF", "تصویری‌کردن یکپارچه", "Flatten via images", ConvCategory.HYBRID),
     ConvAction("hyb_h", "PDF → HTML → PDF", "PDF → HTML → PDF", "بازتولید وب", "Roundtrip via HTML", ConvCategory.HYBRID),
-    ConvAction("scan_pdf", "اسکن سند (کنتراست بالا) به PDF", "Scan Enhance to PDF", "سیاه‌وسفید واضح از عکس", "Crisp B/W scan PDF", ConvCategory.HYBRID, multiFile = true),
+    ConvAction("camera_scan", "عکس گرفتن با دوربین به PDF", "Camera Scan to PDF", "دوربین ← اسکن واضح PDF", "Take photo → PDF", ConvCategory.HYBRID),
+    ConvAction("scan_pdf", "اسکن سند (از گالری) به PDF", "Scan Enhance to PDF", "سیاه‌وسفید واضح از عکس", "Crisp B/W scan PDF", ConvCategory.HYBRID, multiFile = true),
     ConvAction("multi_mix", "ترکیب چند فرمت در یک PDF", "Mix Multi-Format", "DOCX/XLSX/IMG/MD/PDF", "Merge mixed files", ConvCategory.HYBRID, multiFile = true),
 
     // ۶) OCR
     ConvAction("ocr_pdf", "PDF تصویری به PDF متنی (آفلاین)", "Image PDF → Searchable", "Tesseract آفلاین", "Offline Tesseract", ConvCategory.OCR),
     ConvAction("ocr_img", "تصویر/اسکن به PDF متنی (آفلاین)", "Image → Searchable PDF", "Tesseract آفلاین", "Offline Tesseract", ConvCategory.OCR),
+    ConvAction("ocr_docx", "PDF تصویری به Word (OCR)", "OCR PDF → Word", "آفلاین (Tesseract + POI)", "Offline OCR to DOCX", ConvCategory.OCR),
+    ConvAction("ocr_xlsx", "PDF تصویری به Excel (OCR)", "OCR PDF → Excel", "آفلاین (Tesseract + POI)", "Offline OCR to XLSX", ConvCategory.OCR),
+    ConvAction("ocr_txt", "PDF تصویری به TXT (OCR)", "OCR PDF → TXT", "آفلاین (Tesseract)", "Offline OCR to TXT", ConvCategory.OCR),
     ConvAction("ocr_c", "PDF اسکن‌شده به متنی (ابری فارسی)", "OCR PDF (Cloud fa+en)", "OCRmyPDF دقیق فارسی", "Cloud OCRmyPDF", ConvCategory.OCR, isCloud = true),
 
     // ۷) ابری و خودکارسازی
     ConvAction("watch_local", "اجرای پوشه نظارتی (Watch Folder)", "Run Watch Folder", "مسیر AliOfficeWatch/in", "Process queued files", ConvCategory.CLOUD),
-    ConvAction("url2p_c", "لینک وب به PDF (ابری)", "Web URL to PDF (Cloud)", "رندر کامل WeasyPrint", "WeasyPrint via Render", ConvCategory.CLOUD, isCloud = true, needsUrl = true)
+    ConvAction("url2p_c", "لینک وب به PDF (ابری)", "Web URL to PDF (Cloud)", "رندر واقعی WeasyPrint", "WeasyPrint via Render", ConvCategory.CLOUD, isCloud = true, needsUrl = true)
 )
 
 @Composable
@@ -182,7 +190,7 @@ fun ConverterScreen(
     var pendingFirstName by remember { mutableStateOf("") }
     var pendingSecondUri by remember { mutableStateOf<Uri?>(null) }
     var pendingSecondName by remember { mutableStateOf("") }
-    var pendingMultiUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     var showParamDialog by remember { mutableStateOf(false) }
     var paramInput by remember { mutableStateOf("") }
@@ -298,8 +306,14 @@ fun ConverterScreen(
                     "rotate" -> PdfHeavyEngine.rotateAllPages(context, uri1!!, 90, "${name1}_rot").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "crop" -> PdfProSuiteEngine.cropPages(context, uri1!!, 36f, 36f, 36f, 36f, "${name1}_crop").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "compress" -> PdfProSuiteEngine.compressAndOptimize(context, uri1!!, null, "${name1}_opt").getOrThrow().let { finishSuccess(it, "application/pdf") }
-                    "compress_img" -> PdfProSuiteEngine.compressAndOptimize(context, uri1!!, 70, "${name1}_small").getOrThrow().let { finishSuccess(it, "application/pdf") }
-                    "compress_c" -> AliCloudApiClient.uploadAndConvert(context, "/pdf/compress", uri1!!, name1, "pdf", mapOf("preset" to "ebook")).getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    "quality_off" -> {
+                        val q = param.trim().toIntOrNull()?.coerceIn(30, 95) ?: 70
+                        PdfProSuiteEngine.compressAndOptimize(context, uri1!!, q, "${name1}_q$q").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    }
+                    "quality_c" -> {
+                        val preset = param.trim().lowercase().takeIf { it in listOf("screen", "ebook", "printer", "prepress") } ?: "ebook"
+                        AliCloudApiClient.uploadAndConvert(context, "/pdf/compress", uri1!!, name1, "pdf", mapOf("preset" to preset)).getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    }
                     "encrypt" -> PdfHeavyEngine.encryptPdfAes256(context, uri1!!, param, param, true, "${name1}_locked").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "decrypt" -> PdfHeavyEngine.decryptPdf(context, uri1!!, param, "${name1}_unlocked").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "watermark" -> PdfHeavyEngine.addTextWatermark(context, uri1!!, param, "${name1}_wm").getOrThrow().let { finishSuccess(it, "application/pdf") }
@@ -310,14 +324,39 @@ fun ConverterScreen(
                         val pageNum = sp.getOrNull(1)?.trim()?.toIntOrNull() ?: 1
                         PdfProSuiteEngine.addBookmark(context, uri1!!, title, pageNum, "${name1}_bm").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     }
+                    "link_add" -> {
+                        val targetUrl = param.trim().ifBlank { "https://example.com" }
+                        PdfProSuiteEngine.addLinkCommentOrHighlight(context, uri1!!, 1, Rectangle(50f, 700f, 280f, 740f), targetUrl, null, false, "${name1}_link").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    }
                     "highlight" -> PdfProSuiteEngine.addLinkCommentOrHighlight(context, uri1!!, 1, Rectangle(50f, 700f, 250f, 740f), null, param, true, "${name1}_hl").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "form_add" -> PdfProSuiteEngine.createFillableField(context, uri1!!, param.ifBlank { "Field1" }, "", 1, Rectangle(60f, 680f, 280f, 710f), "${name1}_form").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    "form_fill" -> {
+                        val pairs = param.split(",", "،")
+                            .mapNotNull { entry ->
+                                val idx = entry.indexOf('=')
+                                if (idx > 0) entry.substring(0, idx).trim() to entry.substring(idx + 1).trim() else null
+                            }.toMap()
+                        val res = PdfProSuiteEngine.fillOrExtractForm(context, uri1!!, pairs, false, "${name1}_filled").getOrThrow()
+                        finishSuccess(res.second, "application/pdf")
+                    }
                     "form_extract" -> {
                         val pair = PdfProSuiteEngine.fillOrExtractForm(context, uri1!!).getOrThrow()
                         val txt = File(context.getExternalFilesDir(null) ?: context.filesDir, "${name1}_fields.txt")
                         txt.writeText(pair.first.entries.joinToString("\n") { "${it.key}: ${it.value}" }.ifBlank { "No form fields found." })
                         finishSuccess(txt, "text/plain")
                     }
+                    "sign_p12" -> AliCloudApiClient.uploadTwoFilesAndConvert(
+                        context = context,
+                        endpointPath = "/pdf/sign-p12",
+                        firstFieldName = "file",
+                        firstUri = uri1!!,
+                        firstFileName = name1,
+                        secondFieldName = "cert_p12",
+                        secondUri = uri2!!,
+                        secondFileName = name2,
+                        outputExt = "pdf",
+                        extraFields = mapOf("password" to param)
+                    ).getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "rm_sig" -> PdfProSuiteEngine.removeDigitalSignatures(context, uri1!!, "${name1}_nosig").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "redact" -> PdfProSuiteEngine.visualRedactAndScrubMetadata(context, uri1!!, 1, listOf(Rectangle(40f, 680f, 300f, 720f)), "${name1}_red").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "redact_c" -> AliCloudApiClient.uploadAndConvert(context, "/pdf/redact", uri1!!, name1, "pdf", mapOf("phrase" to param)).getOrThrow().let { finishSuccess(it, "application/pdf") }
@@ -355,6 +394,12 @@ fun ConverterScreen(
                     // --- Category 4 ---
                     "resize_a4" -> PdfProSuiteEngine.resizeOrOrientPages(context, uri1!!, PageSize.A4, false, 20f, "${name1}_A4").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "resize_land" -> PdfProSuiteEngine.resizeOrOrientPages(context, uri1!!, PageSize.A4, true, 18f, "${name1}_land").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    "resize_custom" -> {
+                        val sp = param.split("|")
+                        val margin = sp.getOrNull(0)?.trim()?.toFloatOrNull()?.coerceIn(0f, 120f) ?: 24f
+                        val isLand = sp.getOrNull(1)?.trim()?.uppercase() == "L"
+                        PdfProSuiteEngine.resizeOrOrientPages(context, uri1!!, PageSize.A4, isLand, margin, "${name1}_custom").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    }
                     "letterhead" -> PdfProSuiteEngine.applyLetterhead(context, uri1!!, uri2!!, "${name1}_lh").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "split_bm" -> PdfProSuiteEngine.splitByBookmarks(context, uri1!!, name1).getOrThrow().let { finishMultiSuccess(it, "application/pdf") }
                     "split_sz" -> {
@@ -379,7 +424,7 @@ fun ConverterScreen(
                         val h = PdfProSuiteEngine.pdfToHtml(context, uri1!!, name1, isRtl).getOrThrow()
                         ConverterHeavyEngine.htmlToPdf(context, h.readText(), "${name1}_htp").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     }
-                    "scan_pdf" -> PdfProSuiteEngine.imagesOrScanToPdf(context, multi, "Scanned_PDF", true).getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    "camera_scan", "scan_pdf" -> PdfProSuiteEngine.imagesOrScanToPdf(context, multi, "Scanned_PDF", true).getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "multi_mix" -> {
                         val pairs = multi.map { it to getFileName(it) }
                         PdfProSuiteEngine.multiFormatMergeToPdf(context, pairs, "Mixed_Merged").getOrThrow().let { finishSuccess(it, "application/pdf") }
@@ -388,6 +433,24 @@ fun ConverterScreen(
                     // --- Category 6 ---
                     "ocr_pdf" -> PdfProSuiteEngine.runOcrToSearchablePdf(context, uri1!!, true, "eng", "${name1}_ocr").getOrThrow().let { finishSuccess(it, "application/pdf") }
                     "ocr_img" -> PdfProSuiteEngine.runOcrToSearchablePdf(context, uri1!!, false, "eng", "${name1}_ocr").getOrThrow().let { finishSuccess(it, "application/pdf") }
+                    "ocr_docx" -> {
+                        val searchable = PdfProSuiteEngine.runOcrToSearchablePdf(context, uri1!!, true, "eng", "${name1}_ocr").getOrThrow()
+                        PdfProSuiteEngine.pdfToDocx(context, Uri.fromFile(searchable), "${name1}_ocr").getOrThrow().let {
+                            finishSuccess(it, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                        }
+                    }
+                    "ocr_xlsx" -> {
+                        val searchable = PdfProSuiteEngine.runOcrToSearchablePdf(context, uri1!!, true, "eng", "${name1}_ocr").getOrThrow()
+                        PdfProSuiteEngine.pdfToXlsx(context, Uri.fromFile(searchable), "${name1}_ocr").getOrThrow().let {
+                            finishSuccess(it, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                        }
+                    }
+                    "ocr_txt" -> {
+                        val searchable = PdfProSuiteEngine.runOcrToSearchablePdf(context, uri1!!, true, "eng", "${name1}_ocr").getOrThrow()
+                        PdfProSuiteEngine.pdfToTxt(context, Uri.fromFile(searchable), "${name1}_ocr").getOrThrow().let {
+                            finishSuccess(it, "text/plain")
+                        }
+                    }
                     "ocr_c" -> AliCloudApiClient.uploadAndConvert(context, "/pdf/ocr", uri1!!, name1, "pdf", mapOf("lang" to "fas+eng")).getOrThrow().let { finishSuccess(it, "application/pdf") }
 
                     // --- Category 7 ---
@@ -395,12 +458,26 @@ fun ConverterScreen(
                         val out = PdfProSuiteEngine.processWatchFolderOnce(context).getOrThrow()
                         statusMessage = if (isRtl) "پوشه نظارتی: ${out.size} فایل تبدیل شد" else "Watch folder: ${out.size} converted"
                     }
-                    "url2p_c" -> {
-                        statusMessage = if (isRtl) "برای لینک ابری از اندپوینت /convert/url-to-pdf سرور استفاده کن" else "Use /convert/url-to-pdf endpoint"
-                    }
+                    "url2p_c" -> AliCloudApiClient.postFormAndDownload(
+                        context = context,
+                        endpointPath = "/convert/url-to-pdf",
+                        fields = mapOf("url" to url),
+                        outputBaseName = "WebPage",
+                        outputExt = "pdf"
+                    ).getOrThrow().let { finishSuccess(it, "application/pdf") }
                 }
             }.onFailure { finishError(it) }
             busy = false
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        val act = pendingAction
+        if (success && uri != null && act != null) {
+            executeAction(act, null, "CameraScan", multi = listOf(uri))
         }
     }
 
@@ -453,7 +530,6 @@ fun ConverterScreen(
     ) { uris ->
         val act = pendingAction ?: return@rememberLauncherForActivityResult
         if (uris.isNotEmpty()) {
-            pendingMultiUris = uris
             executeAction(act, null, "", multi = uris)
         }
     }
@@ -462,6 +538,12 @@ fun ConverterScreen(
         pendingAction = action
         when {
             action.id == "watch_local" -> executeAction(action, null, "")
+            action.id == "camera_scan" -> {
+                val photoFile = File(context.cacheDir, "cam_scan_${System.currentTimeMillis()}.jpg")
+                val photoUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                pendingCameraUri = photoUri
+                cameraLauncher.launch(photoUri)
+            }
             action.needsUrl -> {
                 urlInput = "https://"
                 showUrlDialog = true
@@ -709,7 +791,7 @@ fun ConverterScreen(
             containerColor = palette.card,
             title = {
                 Text(
-                    text = if (isRtl) "تبدیل لینک وب به PDF" else "Web URL to PDF",
+                    text = if (isRtl) act.titleFa else act.titleEn,
                     color = palette.text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
